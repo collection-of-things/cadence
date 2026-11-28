@@ -183,6 +183,15 @@ async function main(): Promise<void> {
     app.quit();
     return;
   }
+  // A page's "leave this page?" handler (music.apple.com sets one while it
+  // plays) silently cancels the window close, and with it the whole quit.
+  // Nothing in Cadence is a form to lose, so pages always unload.
+  app.on("web-contents-created", (_e, contents) => {
+    contents.on("will-prevent-unload", (event) => {
+      console.error(`[cadence] ignored a page's unload prompt: ${contents.getURL().split("?")[0]}`);
+      event.preventDefault();
+    });
+  });
   app.on("second-instance", () => {
     const win = BrowserWindow.getAllWindows()[0];
     if (win !== undefined) {
