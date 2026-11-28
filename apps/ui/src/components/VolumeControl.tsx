@@ -42,6 +42,18 @@ export function VolumeControl() {
   const [sent, setSent] = useState<number | null>(null);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(settleTimer.current), []);
+  // A keyboard volume shortcut (Ctrl+arrows, M) right after a drag is newer
+  // than the held drag level, so the bar follows it at once.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const volumeKey = (e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) || e.key === 'm' || e.key === 'M';
+      if (!volumeKey || rect.current) return;
+      clearTimeout(settleTimer.current);
+      setSent(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   const shown = muted ? 0 : sent ?? volume;
   const pct = Math.round(shown * 100);
 

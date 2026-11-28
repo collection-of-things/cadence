@@ -68,7 +68,7 @@ export const CANT_REACH_APPLE_MUSIC = "Can't reach Apple Music. Check your inter
  */
 export const REACHABILITY_PROBE = `(async () => {
   if (navigator.onLine === false) return "offline";
-  const timeout = new Promise((resolve) => setTimeout(() => resolve("unknown"), 1200));
+  const timeout = new Promise((resolve) => setTimeout(() => resolve("unknown"), 700));
   const probe = fetch("https://amp-api.music.apple.com/", { method: "HEAD", mode: "no-cors", cache: "no-store" })
     .then(() => "online", () => "offline");
   return Promise.race([probe, timeout]);
@@ -445,9 +445,12 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     }
     // Offline, MusicKit only reports its symptoms ("did not confirm that
     // playback started", a failed catalog request), so ask about the
-    // connection directly. Both probes share the auth probe's old budget.
+    // connection directly. Both probes run in parallel inside the auth
+    // probe's old budget, and the reachability probe gives up after 700ms so
+    // a resume that timed out at 9s is still classified within the
+    // coordinator's 10s deadline.
     const [reachable, authorized] = await Promise.all([
-      this.session.eval<string>(REACHABILITY_PROBE, 1_500).catch(() => "unknown"),
+      this.session.eval<string>(REACHABILITY_PROBE, 800).catch(() => "unknown"),
       this.session.eval<boolean>(`window.__cadenceCtl.isAuthorized()`, 1_500).catch(() => null),
     ]);
     // Offline first: a lost connection can also fail the auth check.

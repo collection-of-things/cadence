@@ -29,7 +29,7 @@ describe("Apple Music reachability probe", () => {
   it("calls a slow answer unknown rather than blaming the network", async () => {
     vi.useFakeTimers();
     const result = runProbe(true, () => new Promise(() => {}));
-    await vi.advanceTimersByTimeAsync(1200);
+    await vi.advanceTimersByTimeAsync(700);
     await expect(result).resolves.toBe("unknown");
   });
 });
