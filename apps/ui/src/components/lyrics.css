@@ -28,7 +28,7 @@
    (a tight core, a halo, a faint bloom below) so only opacity and transform
    animate. Held notes split into letters (.ch), which swell one after another.
    Each skin sets --sung and --unsung. */
-.lyrics-scroll p .w { transition: color 240ms ease-out; }
+.lyrics-scroll p .w { transition: color var(--t-lyric) var(--spring-lyric); }
 .lyrics-scroll p .wg, .lyrics-scroll p.wt .held { white-space: nowrap; }
 .lyrics-scroll p.sing { text-shadow: none; }
 .lyrics-scroll p.wt.sing .w { color: var(--unsung); }
