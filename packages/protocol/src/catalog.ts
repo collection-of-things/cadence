@@ -9,6 +9,7 @@
  */
 
 import type { ArtworkRef, ProviderId, RouteId, TrackRef } from "./index.js";
+import type { LyricLine } from "./lyrics.js";
 
 /** The active streaming platform. "local" = local files only. */
 export type PlatformId = ProviderId;
@@ -115,6 +116,8 @@ export interface CatalogPage {
   nextOffset?: number;
   /** Lyrics payload for {kind:'lyrics'} — LRC text, or plain text. */
   lyrics?: string;
+  /** Word-by-word timing for {kind:'lyrics'}, when the provider has it. */
+  lyricsLines?: LyricLine[];
   /** True when entries were cut at an internal cap — the list is partial. */
   truncated?: boolean;
 }

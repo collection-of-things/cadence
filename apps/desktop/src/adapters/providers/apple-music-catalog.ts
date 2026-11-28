@@ -13,6 +13,8 @@ import type {
   CatalogRequest,
   CatalogSection,
   CatalogContainer,
+  LyricLine,
+  LyricWord,
   TrackRef,
 } from "@cadence/protocol";
 
@@ -224,12 +226,200 @@ function entriesOf(list: AmResource[] | undefined): CatalogEntry[] {
 // --- TTML -> LRC ---------------------------------------------------------------
 
 
-function ttmlTimeToSeconds(v: string): number | null {
-  const m = v.trim().match(/^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$|^(\d+(?:\.\d+)?)s$/);
-  if (!m) return null;
-  if (m[4] !== undefined) return parseFloat(m[4]);
-  const h = m[1] ? parseInt(m[1], 10) : 0;
-  return h * 3600 + parseInt(m[2] ?? "0", 10) * 60 + parseFloat(m[3] ?? "0");
+const TIME_UNITS: Record<string, number> = { h: 3600, m: 60, s: 1, ms: 0.001 };
+
+/**
+ * A TTML clock value in seconds. Apple writes times under a minute as bare
+ * seconds ("13.735") and later ones as "1:02.345"; offset forms ("12.5s")
+ * and full "hh:mm:ss.fff" also parse.
+ */
+export function ttmlTimeToSeconds(v: string): number | null {
+  const t = v.trim();
+  const offset = t.match(/^(\d+(?:\.\d+)?)(h|ms|m|s)$/);
+  if (offset) return parseFloat(offset[1] ?? "0") * (TIME_UNITS[offset[2] ?? "s"] ?? 1);
+  const clock = t.match(/^(?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?)$/);
+  if (!clock) return null;
+  const whole = [clock[1], clock[2]].filter((x): x is string => x !== undefined).reduce((acc, x) => acc * 60 + parseInt(x, 10), 0);
+  return whole * 60 + parseFloat(clock[3] ?? "0");
+}
+
+const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, e: string) => {
+    if (e.startsWith("#")) {
+      const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : whole;
+    }
+    return NAMED_ENTITIES[e.toLowerCase()] ?? whole;
+  });
+}
+
+const tidy = (s: string) => s.replace(/\s+/g, " ").trim();
+
+function attrOf(attrs: string, name: string): string | undefined {
+  const m = attrs.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`));
+  return m?.[1];
+}
+
+export interface TtmlLine {
+  /** Seconds, or null when the line carries no timing. */
+  at: number | null;
+  /** Seconds, or null when unknown. */
+  end: number | null;
+  text: string;
+  /** Word timing (Apple's syllable lyrics); absent when any part is untimed. */
+  words?: LyricWord[];
+  background?: LyricWord[];
+}
+
+interface OpenSpan {
+  isBg: boolean;
+  timing: { startMs: number; endMs: number } | null;
+  word: LyricWord | null;
+}
+
+function spanTiming(attrs: string): OpenSpan["timing"] {
+  const begin = attrOf(attrs, "begin");
+  const end = attrOf(attrs, "end");
+  const b = begin === undefined ? null : ttmlTimeToSeconds(begin);
+  const e = end === undefined ? null : ttmlTimeToSeconds(end);
+  return b === null || e === null ? null : { startMs: Math.round(b * 1000), endMs: Math.round(e * 1000) };
+}
+
+/** Collapse runs of whitespace in a word list, keeping each word's own trailing space. */
+function tidyWords(words: LyricWord[]): LyricWord[] {
+  const out = words.map((w) => ({ ...w, text: w.text.replace(/\s+/g, " ") }));
+  if (out.length) out[0]!.text = out[0]!.text.trimStart();
+  return out.filter((w) => w.text.trim());
+}
+
+/**
+ * Read the lines of an Apple TTML document. Only `<body>` is read, so the
+ * translations and songwriter credits in `<head>` stay out. Background
+ * vocals (`ttm:role="x-bg"`) follow the lead line in parentheses rather than
+ * running into it, and a line with no time of its own takes its first word's.
+ * In word-timed documents each line also carries its words.
+ */
+export function parseTtmlLines(ttml: string): TtmlLine[] {
+  const bodyAt = ttml.search(/<(?:[\w-]+:)?body[\s>]/);
+  const src = bodyAt >= 0 ? ttml.slice(bodyAt) : ttml;
+  const lines: TtmlLine[] = [];
+  let inLine = false;
+  let at: number | null = null;
+  let end: number | null = null;
+  let lead = "";
+  let backing = "";
+  let leadWords: LyricWord[] = [];
+  let bgWords: LyricWord[] = [];
+  let untimed = false;
+  let spans: OpenSpan[] = [];
+  const token = /<(\/?)(?:[\w-]+:)?([\w-]+)([^>]*?)(\/?)>|([^<]+)/g;
+  for (const m of src.matchAll(token)) {
+    const raw = m[5];
+    if (raw !== undefined) {
+      if (!inLine) continue;
+      const text = decodeEntities(raw);
+      const inBg = spans.some((x) => x.isBg);
+      if (inBg) backing += text;
+      else lead += text;
+      const list = inBg ? bgWords : leadWords;
+      if (!text.trim()) {
+        // Space between words belongs to the word before it.
+        const last = list[list.length - 1];
+        if (last) last.text += text;
+        continue;
+      }
+      const owner = [...spans].reverse().find((x) => x.timing !== null);
+      if (!owner?.timing) {
+        untimed = true;
+        continue;
+      }
+      if (!owner.word) {
+        owner.word = { text: "", ...owner.timing };
+        list.push(owner.word);
+      }
+      owner.word.text += text;
+      continue;
+    }
+    const closing = m[1] === "/";
+    const name = m[2];
+    const attrs = m[3] ?? "";
+    const selfClosing = m[4] === "/";
+    if (name === "p") {
+      if (!closing) {
+        inLine = !selfClosing;
+        const begin = attrOf(attrs, "begin");
+        const finish = attrOf(attrs, "end");
+        at = begin === undefined ? null : ttmlTimeToSeconds(begin);
+        end = finish === undefined ? null : ttmlTimeToSeconds(finish);
+        lead = "";
+        backing = "";
+        leadWords = [];
+        bgWords = [];
+        untimed = false;
+        spans = [];
+      } else if (inLine) {
+        inLine = false;
+        const main = tidy(lead);
+        const bg = tidy(backing);
+        const shownBg = bg && !/^\(.*\)$/.test(bg) ? `(${bg})` : bg;
+        const text = [main, shownBg].filter(Boolean).join(" ");
+        if (!text) continue;
+        const line: TtmlLine = { at, end, text };
+        const words = tidyWords(leadWords);
+        if (!untimed && words.length) {
+          line.words = words;
+          const background = tidyWords(bgWords);
+          if (background.length) line.background = background;
+          const all = [...words, ...background];
+          line.at ??= Math.min(...all.map((w) => w.startMs)) / 1000;
+          line.end ??= Math.max(...all.map((w) => w.endMs)) / 1000;
+        }
+        lines.push(line);
+      }
+    } else if (!inLine) {
+      continue;
+    } else if (name === "span") {
+      if (closing) spans.pop();
+      else {
+        const isBg = /ttm:role="x-bg"/.test(attrs);
+        // Separate one background phrase from the next.
+        if (isBg && !spans.some((x) => x.isBg) && backing.trim()) {
+          backing += " ";
+          const last = bgWords[bgWords.length - 1];
+          if (last) last.text += " ";
+        }
+        const timing = spanTiming(attrs);
+        if (at === null && timing) at = timing.startMs / 1000;
+        if (!selfClosing) spans.push({ isBg, timing, word: null });
+      }
+    } else if (name === "br") {
+      if (spans.some((x) => x.isBg)) backing += " ";
+      else lead += " ";
+      const list = spans.some((x) => x.isBg) ? bgWords : leadWords;
+      const last = list[list.length - 1];
+      if (last) last.text += " ";
+    }
+  }
+  return lines;
+}
+
+/**
+ * Word timing for a whole document, or undefined unless every line has it
+ * (a half word-timed song would switch styles mid-way).
+ */
+export function ttmlWordLines(lines: TtmlLine[]): LyricLine[] | undefined {
+  if (!lines.length || !lines.every((l) => l.words?.length)) return undefined;
+  return lines.map((l) => {
+    const words = l.words ?? [];
+    return {
+      startMs: Math.round((l.at ?? 0) * 1000),
+      endMs: Math.round((l.end ?? 0) * 1000) || (words[words.length - 1]?.endMs ?? 0),
+      words,
+      ...(l.background?.length ? { background: l.background } : {}),
+    };
+  });
 }
 
 function lrcStamp(seconds: number): string {
@@ -238,38 +428,21 @@ function lrcStamp(seconds: number): string {
   return `[${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}]`;
 }
 
-/** Convert Apple TTML lyrics to LRC. Falls back to plain lines without times. */
-export function ttmlToLrc(ttml: string): string {
-  const lines: { at: number | null; text: string }[] = [];
-  const close = "</p>";
-  let idx = 0;
-  while (idx < ttml.length) {
-    const open = ttml.indexOf("<p", idx);
-    if (open < 0) break;
-    const tagEnd = ttml.indexOf(">", open);
-    const end = ttml.indexOf(close, tagEnd);
-    if (tagEnd < 0 || end < 0) break;
-    const tag = ttml.slice(open, tagEnd + 1);
-    const body = ttml
-      .slice(tagEnd + 1, end)
-      .replace(/<[^>]+>/g, "")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, "'")
-      .trim();
-    const beginMatch = tag.match(/begin="([^"]+)"/);
-    const at = beginMatch ? ttmlTimeToSeconds(beginMatch[1] ?? "") : null;
-    if (body) lines.push({ at, text: body });
-    idx = end + close.length;
-  }
+/**
+ * Convert Apple TTML lyrics to LRC. Unsynced lyrics come back as plain
+ * lines. In synced lyrics, an untimed line keeps the previous line's time so
+ * it still shows instead of being dropped.
+ */
+export function ttmlToLrc(ttml: string | TtmlLine[]): string {
+  const lines = typeof ttml === "string" ? parseTtmlLines(ttml) : ttml;
   if (lines.length === 0) return "";
-  if (lines.every((l) => l.at === null)) {
-    return lines.map((l) => l.text).join("\n");
-  }
+  if (lines.every((l) => l.at === null)) return lines.map((l) => l.text).join("\n");
+  let last = 0;
   return lines
-    .map((l) => (l.at === null ? l.text : `${lrcStamp(l.at)}${l.text}`))
+    .map((l) => {
+      last = l.at ?? last;
+      return `${lrcStamp(last)}${l.text}`;
+    })
     .join("\n");
 }
 
@@ -616,14 +789,30 @@ export class AppleMusicCatalog {
     };
   }
 
+  /**
+   * Lyrics for a catalog song. Apple's syllable lyrics carry word timing; a
+   * song without them (or an account that cannot read them) falls back to
+   * the line-timed lyrics endpoint.
+   */
   private async lyrics(songId: string): Promise<CatalogPage> {
     const sf = await this.sf();
-    const res = (await this.amp(`/v1/catalog/${sf}/songs/${encodeURIComponent(songId)}/lyrics`)) as {
-      data?: { attributes?: { ttml?: string } }[];
-    };
-    const ttml = res.data?.[0]?.attributes?.ttml;
-    if (!ttml) return { sections: [] };
-    return { sections: [], lyrics: ttmlToLrc(ttml) };
+    const id = encodeURIComponent(songId);
+    const ttmlFrom = (res: unknown) =>
+      (res as { data?: { attributes?: { ttml?: string } }[] } | undefined)?.data?.[0]?.attributes?.ttml;
+    let ttml: string | undefined;
+    try {
+      ttml = ttmlFrom(await this.amp(`/v1/catalog/${sf}/songs/${id}/syllable-lyrics`));
+    } catch {
+      ttml = undefined;
+    }
+    let lines = ttml ? parseTtmlLines(ttml) : [];
+    if (!lines.length) {
+      ttml = ttmlFrom(await this.amp(`/v1/catalog/${sf}/songs/${id}/lyrics`));
+      lines = ttml ? parseTtmlLines(ttml) : [];
+    }
+    if (!lines.length) return { sections: [] };
+    const lyricsLines = ttmlWordLines(lines);
+    return { sections: [], lyrics: ttmlToLrc(lines), ...(lyricsLines ? { lyricsLines } : {}) };
   }
 
   private async songLinks(songId: string): Promise<CatalogPage> {

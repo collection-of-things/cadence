@@ -3,7 +3,10 @@ import {
   AppleMusicCatalog,
   resourceToEntry,
   songToTrack,
+  parseTtmlLines,
+  ttmlTimeToSeconds,
   ttmlToLrc,
+  ttmlWordLines,
   type AmpCall,
 } from "../src/adapters/providers/apple-music-catalog.js";
 
@@ -70,6 +73,70 @@ describe("ttmlToLrc", () => {
     const lrc = ttmlToLrc(ttml);
     expect(lrc).toContain("[00:01.50]Signal on the wire");
     expect(lrc).toContain("[01:10.00]Words inside");
+  });
+
+  it("keeps lines under a minute, which Apple times in bare seconds", () => {
+    const ttml = `<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Line"><body><div begin="13.735" end="1:20.100">
+      <p begin="13.735" end="17.243" itunes:key="L1">First line</p>
+      <p begin="59.9" end="1:02.0" itunes:key="L2">Second line</p>
+      <p begin="1:02.430" end="1:20.100" itunes:key="L3">Third line</p>
+    </div></body></tt>`;
+    expect(ttmlToLrc(ttml).split("\n")).toEqual([
+      "[00:13.73]First line",
+      "[00:59.90]Second line",
+      "[01:02.43]Third line",
+    ]);
+  });
+
+  it("reads word-timed lines, background vocals and entities", () => {
+    const ttml = `<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Word"><head><metadata><iTunesMetadata>
+      <translations><translation lang="fr"><text for="L1"><span>Ne pas lire</span></text></translation></translations>
+      </iTunesMetadata></metadata></head><body><div>
+      <p begin="4.2" end="6.0" itunes:key="L1"><span begin="4.2" end="4.5">I&#39;m</span> <span begin="4.5" end="4.9">the</span> <span begin="4.9" end="5.2">one</span><span ttm:role="x-bg"><span begin="5.3" end="5.6">(the</span> <span begin="5.6" end="6.0">one)</span></span></p>
+      <p itunes:key="L2"><span begin="7.1" end="7.6">Some</span><span begin="7.6" end="8.0">thing</span> <span begin="8.0" end="8.4">&amp;</span> <span begin="8.4" end="9.0">more</span><span ttm:role="x-bg"><span begin="9.1" end="9.5">ooh</span></span></p>
+    </div></body></tt>`;
+    expect(ttmlToLrc(ttml).split("\n")).toEqual(["[00:04.20]I'm the one (the one)", "[00:07.10]Something & more (ooh)"]);
+  });
+
+  it("keeps word timing, with backing vocals apart from the lead", () => {
+    const ttml = `<tt itunes:timing="Word"><body><div>
+      <p begin="4.2" end="6.0"><span begin="4.2" end="4.5">I&#39;m</span> <span begin="4.5" end="4.9">the</span> <span begin="4.9" end="5.2">on</span><span begin="5.2" end="5.4">e</span><span ttm:role="x-bg" begin="5.3" end="6.0"><span begin="5.3" end="5.6">(the</span> <span begin="5.6" end="6.0">one)</span></span></p>
+    </div></body></tt>`;
+    expect(ttmlWordLines(parseTtmlLines(ttml))).toEqual([
+      {
+        startMs: 4200,
+        endMs: 6000,
+        words: [
+          { text: "I'm ", startMs: 4200, endMs: 4500 },
+          { text: "the ", startMs: 4500, endMs: 4900 },
+          { text: "on", startMs: 4900, endMs: 5200 },
+          { text: "e", startMs: 5200, endMs: 5400 },
+        ],
+        background: [
+          { text: "(the ", startMs: 5300, endMs: 5600 },
+          { text: "one)", startMs: 5600, endMs: 6000 },
+        ],
+      },
+    ]);
+  });
+
+  it("gives no word timing to line-timed lyrics", () => {
+    const ttml = `<tt><body><div><p begin="1.0" end="2.0">Line</p></div></body></tt>`;
+    expect(ttmlWordLines(parseTtmlLines(ttml))).toBeUndefined();
+  });
+
+  it("returns unsynced lyrics as plain lines", () => {
+    const ttml = `<tt itunes:timing="None"><body><div><p>One</p><p>Two<br/>lines</p></div></body></tt>`;
+    expect(ttmlToLrc(ttml)).toBe("One\nTwo lines");
+  });
+
+  it("parses every TTML clock form", () => {
+    expect(ttmlTimeToSeconds("13.735")).toBeCloseTo(13.735);
+    expect(ttmlTimeToSeconds("1:02.5")).toBeCloseTo(62.5);
+    expect(ttmlTimeToSeconds("01:01:02.5")).toBeCloseTo(3662.5);
+    expect(ttmlTimeToSeconds("12.5s")).toBeCloseTo(12.5);
+    expect(ttmlTimeToSeconds("1500ms")).toBeCloseTo(1.5);
+    expect(ttmlTimeToSeconds("soon")).toBeNull();
   });
 });
 
