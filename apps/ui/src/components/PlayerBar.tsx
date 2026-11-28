@@ -10,7 +10,8 @@ import { DevicePicker } from './DevicePicker';
 import { LibraryButton } from './LibraryButton';
 import { RouteBadge } from './RouteBadge';
 import { SeekBar, TimeReadout } from './SeekBar';
-import { Transport, VolumeControl } from './Transport';
+import { Transport } from './Transport';
+import { VolumeControl } from './VolumeControl';
 import './playerbar.css';
 
 /** "is-swap" once the track changes after mount, so only real track changes animate. */

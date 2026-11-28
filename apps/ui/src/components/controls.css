@@ -106,34 +106,84 @@
 .seek-line .seek-track { height: 12px; }
 .seek-line .seek-track::before, .seek-line .seek-track::after { height: 3px; margin-top: -1.5px; }
 
-/* ---- volume: same rail as the seek bar, knob on hover ---- */
-.vol { display: flex; align-items: center; gap: 4px; }
-.vol-input {
-  --p: 0.8;
-  width: 76px;
-  height: 20px;
-  margin: 0;
-  appearance: none;
-  background: transparent;
+/* ---- volume: a knobless bar that is its own handle (VolumeControl.tsx);
+   its press, stretch and readout motion lives in motion.css ---- */
+.vol { --vol-w: 76px; display: flex; align-items: center; gap: 4px; }
+.vol-icon { display: grid; }
+.vol-rail {
+  position: relative;
+  width: var(--vol-w);
+  height: 24px;
+  flex: none;
   cursor: pointer;
+  touch-action: none;
+  outline: none;
 }
-.vol-input::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 4px;
-  background: linear-gradient(to right, var(--acc) calc(var(--p) * 100%), oklch(1 0 0 / 0.13) 0);
+:root[data-input='keyboard'] .vol-rail:focus-visible { outline: 2px solid oklch(0.8 0.05 285 / 0.9); outline-offset: 2px; border-radius: 6px; }
+/* The bar is drawn at its full grabbed size (12px) and clip-path shows the
+   part in use: 6px at rest, 8px on hover, all 12px when held. Clipping keeps
+   the caps round at every size and changes no layout. The fill is a
+   full-width bar slid in from the left, so its leading edge stays square. */
+.vol-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 12px;
+  margin-top: -6px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: oklch(1 0 0 / 0.2);
+  clip-path: inset(3px 0 round 3px);
 }
-.vol-input::-webkit-slider-thumb {
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  margin-top: -3.5px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 4px oklch(0 0 0 / 0.5);
+.vol-fill {
+  position: absolute;
+  inset: 0;
+  background: oklch(1 0 0 / 0.82);
+  transform: translateX(calc((var(--p) - 1) * 100%));
+}
+@media (hover: hover) and (pointer: fine) {
+  .vol-rail:hover .vol-bar { clip-path: inset(2px 0 round 4px); }
+}
+/* grabbed: the bar swells into a handle and the fill goes full white */
+.vol[data-pressed] .vol-bar { clip-path: inset(0 round 6px); background: oklch(1 0 0 / 0.24); }
+.vol[data-pressed] .vol-fill { background: #fff; }
+
+/* the level, riding the end of the fill while the bar is held */
+.vol-tip-pos {
+  position: absolute;
+  left: 0;
+  bottom: calc(50% + 14px);
+  transform: translateX(calc(var(--p) * var(--vol-w)));
+  pointer-events: none;
+}
+.vol-tip {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  min-width: 30px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  color: var(--t1);
+  background: oklch(0.27 0.006 285 / 0.92);
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 0.08), 0 6px 16px -6px oklch(0 0 0 / 0.6);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
   opacity: 0;
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
 }
-.vol-input:hover::-webkit-slider-thumb, .vol-input:focus-visible::-webkit-slider-thumb { opacity: 1; }
-.vol-input:focus-visible { outline: none; }
-:root[data-input='keyboard'] .vol-input:focus-visible::-webkit-slider-runnable-track { outline: 2px solid oklch(0.8 0.05 285 / 0.9); outline-offset: 3px; }
+.vol[data-pressed] .vol-tip, :root[data-input='keyboard'] .vol-rail:focus-visible .vol-tip { opacity: 1; }
+
+/* the speaker's waves light by level; unlit ones dim, muted swaps in a cross */
+.spk-wave { opacity: 0.28; }
+.spk-wave[data-lit] { opacity: 1; }
+.spk-waves[data-off] .spk-wave { opacity: 0; }
+.spk-cross { opacity: 0; }
+.spk-cross[data-on] { opacity: 1; }
 
 .time-readout { flex: none; min-width: 92px; color: var(--t3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; text-align: center; }

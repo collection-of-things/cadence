@@ -61,19 +61,27 @@ export const RepeatIcon = (p: P) => (
     <path d="M21 13v1a4 4 0 0 1-4 4H3" {...strokeProps()} />
   </Svg>
 );
-export const VolumeIcon = (p: P) => (
-  <Svg {...p}>
-    <path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" {...strokeProps()} />
-    <path d="M15.5 8.5a5 5 0 0 1 0 7" {...strokeProps()} />
-    <path d="M18.6 5.4a9.5 9.5 0 0 1 0 13.2" {...strokeProps()} />
-  </Svg>
-);
-export const MuteIcon = (p: P) => (
-  <Svg {...p}>
-    <path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" {...strokeProps()} />
-    <path d="m16 9.5 5.5 5.5M21.5 9.5 16 15" {...strokeProps()} />
-  </Svg>
-);
+/**
+ * Speaker with three waves lit by level, like SF Symbols' variable colour on
+ * speaker.wave.3: unlit waves dim rather than vanish, so the glyph keeps its
+ * width. Muted swaps the waves for a cross. Wave and cross transitions live
+ * in motion.css.
+ */
+export const SpeakerLevelIcon = ({ level, muted, ...p }: P & { level: number; muted: boolean }) => {
+  const lit = muted || level <= 0 ? 0 : level < 1 / 3 ? 1 : level < 2 / 3 ? 2 : 3;
+  const silent = muted || level <= 0;
+  return (
+    <Svg {...p}>
+      <path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" {...strokeProps()} />
+      <g className="spk-waves" data-off={silent || undefined}>
+        <path d="M14.6 10a2.8 2.8 0 0 1 0 4" {...strokeProps()} className="spk-wave" data-lit={lit >= 1 || undefined} />
+        <path d="M16.9 7.7a6.1 6.1 0 0 1 0 8.6" {...strokeProps()} className="spk-wave" data-lit={lit >= 2 || undefined} />
+        <path d="M19.2 5.4a9.4 9.4 0 0 1 0 13.2" {...strokeProps()} className="spk-wave" data-lit={lit >= 3 || undefined} />
+      </g>
+      <path d="m15.6 9.6 4.8 4.8M20.4 9.6l-4.8 4.8" {...strokeProps()} className="spk-cross" data-on={silent || undefined} />
+    </Svg>
+  );
+};
 export const QueueIcon = (p: P) => (
   <Svg {...p}>
     <path d="M3.5 6.5h17M3.5 12h10M3.5 17.5h10" {...strokeProps()} />

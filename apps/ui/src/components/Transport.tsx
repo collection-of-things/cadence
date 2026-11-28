@@ -2,38 +2,8 @@ import { session } from '../session';
 import { useUi } from '../hooks';
 import { showsPauseControl } from '../store';
 import { activeCapabilities } from '../routes';
-import { MuteIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, ShuffleIcon, VolumeIcon } from '../icons';
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, ShuffleIcon } from '../icons';
 import './controls.css';
-
-/** Mute button plus a slim volume slider with a round thumb. */
-export function VolumeControl() {
-  const volume = useUi((s) => s.snapshot.volume);
-  const muted = useUi((s) => s.snapshot.muted);
-  const shown = muted ? 0 : volume;
-  return (
-    <div className="vol">
-      <button
-        className="ctl-btn"
-        aria-label={muted ? 'Unmute' : 'Mute'}
-        aria-pressed={muted}
-        title={muted ? 'Unmute (M)' : 'Mute (M)'}
-        onClick={() => session.toggleMute()}
-      >
-        {muted || shown === 0 ? <MuteIcon size={18} /> : <VolumeIcon size={18} />}
-      </button>
-      <input
-        type="range"
-        className="vol-input"
-        aria-label="Volume"
-        min={0}
-        max={100}
-        value={Math.round(shown * 100)}
-        onChange={(e) => session.setVolume(Number(e.currentTarget.value) / 100)}
-        style={{ '--p': shown }}
-      />
-    </div>
-  );
-}
 
 /**
  * Shuffle · previous · play/pause · next · repeat. Quiet glyph buttons
