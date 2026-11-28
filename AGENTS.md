@@ -1,5 +1,7 @@
 # Cadence agent instructions
 
+Before building or changing UI, read [DESIGN.md](DESIGN.md).
+
 Always use `portless` when running an app's development server.
 
 For real Electron UI, playback/audio, restart, authenticated Apple Music checks,
