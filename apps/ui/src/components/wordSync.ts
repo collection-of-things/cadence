@@ -48,8 +48,19 @@ export function sungGroups(words: Word[]): SungUnit[][] {
   return groups;
 }
 
-/** How far a sung word floats, and where it rests until the line ends. */
-const REST = 'translateY(-0.05em)';
+/**
+ * Where a sung word floats to, and stays: the line it's on, and every line
+ * sung before it, keep their words up (lyrics.css holds finished lines here).
+ * Nothing pulls a word back down once it's been sung.
+ */
+export const REST = 'translateY(-0.12em)';
+/** A held note's letters take this long to settle onto the lifted line, ending with the note. */
+const SETTLE_MS = 450;
+/** A word drifts up over its own length, within these bounds: slow enough to float, not pop. */
+const FLOAT_MIN_MS = 600;
+const FLOAT_MAX_MS = 1100;
+/** The float's curve: an ease-out gentle enough that a 2px rise is spread over the whole drift. */
+const FLOAT = 'cubic-bezier(0.33, 1, 0.68, 1)';
 /** Drift past this is a seek: jump straight there. Anything less is eased out. */
 const JUMP_MS = 250;
 /** Small drift is closed by running up to 25% fast or slow, never by a jump. */
@@ -70,9 +81,10 @@ let serial = 0;
 /**
  * One sung line, animated with WAAPI. Every animation is laid out up front
  * from the word timing, so the browser runs the motion on its own clock;
- * the frame loop only corrects drift, pauses and seeks. Nothing overshoots:
- * words ease up as they're sung, held notes swell letter by letter and
- * settle, and a soft glow follows the voice.
+ * the frame loop only corrects drift, pauses and seeks. Nothing overshoots,
+ * and nothing comes back down: each word floats up as it's sung and stays
+ * up, a soft glow follows the voice, and held notes swell letter by letter
+ * and settle onto the lifted line by the note's end.
  */
 export class SungLine {
   private tracks: Track[] = [];
@@ -112,9 +124,10 @@ export class SungLine {
       easing: this.reduced ? 'steps(1, jump-start)' : 'linear',
     });
     if (this.reduced) return;
+    // it floats up as it's sung, and stays up
     this.moving.push(unit);
     this.glowing.push(unit);
-    this.add(unit, [{ transform: 'none' }, { transform: REST }], w.start, Math.min(700, Math.max(380, dur)), { easing: EASE_OUT });
+    this.add(unit, [{ transform: 'none' }, { transform: REST }], w.start, Math.min(FLOAT_MAX_MS, Math.max(FLOAT_MIN_MS, dur)), { easing: FLOAT });
     // a little light as it's sung, gone shortly after
     const window = dur + 600;
     this.add(unit, [
@@ -143,13 +156,16 @@ export class SungLine {
       this.moving.push(ch);
       this.glowing.push(ch);
       this.add(ch, SWEEP, w.start + fill * i, fill, { pseudoElement: '::after', easing: 'linear' });
-      const window = w.end + 400 - start;
+      // The swell is over when the note is: each letter settles onto the
+      // lifted line by the note's end (a short note's last letters get 900ms
+      // in all), level with the words around it.
+      const window = Math.max(w.end - start, 900);
       const peak = Math.min(0.4, 420 / window);
-      const hold = Math.max(peak + 0.05, (w.end - start) / window);
+      const hold = Math.max(peak + 0.05, (window - SETTLE_MS) / window);
       this.add(ch, [
         { transform: 'none', easing: EASE_OUT },
-        { transform: 'translateY(-0.1em) scale(1.12)', offset: peak, easing: EASE_IN_OUT },
-        { transform: 'translateY(-0.085em) scale(1.08)', offset: hold, easing: EASE_IN_OUT },
+        { transform: 'translateY(-0.2em) scale(1.12)', offset: peak, easing: EASE_IN_OUT },
+        { transform: 'translateY(-0.17em) scale(1.08)', offset: hold, easing: 'ease-in-out' },
         { transform: REST },
       ], start, window);
       this.add(ch, [
@@ -203,8 +219,10 @@ export class SungLine {
     for (const { anim } of this.tracks) if (anim.effect && (anim.effect as KeyframeEffect).pseudoElement !== '::after') anim.cancel();
     const opts = { duration: RELEASE_MS, easing: EASE_OUT, fill: 'both' as const };
     const out: Animation[] = [];
+    // Words stay up: anything still on its way up finishes the float, and
+    // lyrics.css then holds the finished line at the same lift.
     this.moving.forEach((u, i) => {
-      if (from[i] && from[i] !== 'none') out.push(u.animate([{ transform: from[i]! }, { transform: 'none' }], opts));
+      if (from[i] && from[i] !== 'none') out.push(u.animate([{ transform: from[i]! }, { transform: REST }], { ...opts, easing: FLOAT }));
     });
     this.glowing.forEach((u, i) => out.push(u.animate([{ opacity: glow[i] }, { opacity: 0 }], { ...opts, pseudoElement: '::before' })));
     // the bright copy fades as the line dims, rather than the fill snapping off
