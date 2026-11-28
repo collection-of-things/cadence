@@ -236,4 +236,5 @@
 }
 
 /* Keyboard-initiated changes land on the next frame (see instant.ts). */
+:root[data-instant] :is(.vol-bar, .vol-fill, .vol-tip, .vol-icon, .spk-wave, .spk-cross) { transition: none !important; }
 :root[data-instant] :is(.app, .app > .sidebar, .stage, .ambient, .side-panel, .side-switch-ind, .playerbar, .ambient-veil, .npf-art, .npf-art img, .npf-lyrics, .npf-corner, .page) { transition: none !important; }

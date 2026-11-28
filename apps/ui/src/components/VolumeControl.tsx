@@ -1,7 +1,8 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { session } from '../session';
 import { useUi } from '../hooks';
 import { SpeakerLevelIcon } from '../icons';
+import { withoutMotion } from '../instant';
 import './controls.css';
 
 /** Furthest the bar can ever stretch past an end, in px. */
@@ -33,9 +34,25 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 export function VolumeControl() {
   const volume = useUi((s) => s.snapshot.volume);
   const muted = useUi((s) => s.snapshot.muted);
-  const shown = muted ? 0 : volume;
-  const pct = Math.round(shown * 100);
   const [pressed, setPressed] = useState(false);
+  // The level this control last sent. Snapshots for earlier sends can still
+  // arrive while dragging, so the bar shows this until the coordinator
+  // echoes it back (or a moment after release, if a send fails).
+  const [sent, setSent] = useState<number | null>(null);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!pressed && sent !== null && Math.abs(volume - sent) < 1e-9) setSent(null);
+  }, [pressed, sent, volume]);
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
+  const shown = muted ? 0 : sent ?? volume;
+  const pct = Math.round(shown * 100);
+
+  const send = (level: number) => {
+    if (level === sent && !muted) return;
+    clearTimeout(settleTimer.current);
+    setSent(level);
+    session.setVolume(level);
+  };
   const railRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLSpanElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
@@ -54,12 +71,12 @@ export function VolumeControl() {
     const k = Math.abs(s) / STRETCH_MAX;
     // Only a live stretch switches its transitions off (motion.css), so a
     // settle still in flight carries on when the bar is grabbed again.
+    // Once stretched, the bar tracks the pointer directly until release, even
+    // back inside the rail: re-enabling the settle mid-drag would let the
+    // bar lag the pointer.
     const vol = railRef.current?.parentElement;
-    if (vol) {
-      if (s === 0) delete vol.dataset.stretching;
-      else vol.dataset.stretching = '';
-    }
-    bar.style.transformOrigin = s < 0 ? 'right center' : 'left center';
+    if (vol && s !== 0) vol.dataset.stretching = '';
+    if (s !== 0) bar.style.transformOrigin = s < 0 ? 'right center' : 'left center';
     bar.style.transform = s === 0 ? '' : `scale(${(r.width + Math.abs(s)) / r.width}, ${1 - 0.2 * k})`;
     tip.style.translate = s === 0 ? '' : `${s}px 0`;
     icon.style.transform = s < 0 ? `translateX(${s}px)` : s > 0 ? `scale(${1 + 0.12 * k})` : '';
@@ -69,7 +86,7 @@ export function VolumeControl() {
     const r = rect.current;
     if (!r || r.width === 0) return;
     const x = clientX - r.left;
-    session.setVolume(clamp01(x / r.width));
+    send(clamp01(x / r.width));
     stretch(x < 0 ? x : x > r.width ? x - r.width : 0);
   };
 
@@ -85,6 +102,7 @@ export function VolumeControl() {
     }
     rect.current = null;
     setPressed(false);
+    settleTimer.current = setTimeout(() => setSent(null), 1000);
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -111,7 +129,12 @@ export function VolumeControl() {
     // The app's own arrow shortcuts (seek, Ctrl+arrow volume) stay out of it.
     e.preventDefault();
     e.stopPropagation();
-    session.setVolume(clamp01(next));
+    // A click then arrows still means the keyboard is driving now: show the
+    // readout and focus ring, and land the change without motion.
+    document.documentElement.dataset.input = 'keyboard';
+    clearTimeout(settleTimer.current);
+    setSent(null);
+    withoutMotion(() => session.setVolume(clamp01(next)));
   };
 
   return (

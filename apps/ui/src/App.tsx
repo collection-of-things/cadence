@@ -141,11 +141,11 @@ export function App() {
           break;
         case 'ArrowUp':
           e.preventDefault();
-          session.setVolume(s.snapshot.volume + 0.05);
+          withoutMotion(() => session.setVolume(s.snapshot.volume + 0.05));
           break;
         case 'ArrowDown':
           e.preventDefault();
-          session.setVolume(s.snapshot.volume - 0.05);
+          withoutMotion(() => session.setVolume(s.snapshot.volume - 0.05));
           break;
         case 'q':
         case 'Q':
@@ -153,7 +153,7 @@ export function App() {
           break;
         case 'm':
         case 'M':
-          session.toggleMute();
+          withoutMotion(() => session.toggleMute());
           break;
         case 'l':
         case 'L':
