@@ -1,0 +1,219 @@
+import type { Word } from './lyricLines';
+
+/* Tokens: --ease-out from styles.css; a strong ease-in-out for on-screen swells. */
+const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+const EASE_IN_OUT = 'cubic-bezier(0.77, 0, 0.175, 1)';
+
+/** A note held this long gets the letter swell. */
+export const HELD_MS = 1000;
+
+const graphemes = (text: string): string[] =>
+  typeof Intl.Segmenter === 'function'
+    ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((s) => s.segment)
+    : [...text];
+
+/** One sung word as rendered: its text, the space after it, and its letters when it's a held note. */
+export interface SungUnit {
+  /** Index into the line's words, in `[data-w]` order. */
+  index: number;
+  body: string;
+  space: string;
+  letters?: string[];
+}
+
+/** Scripts written without spaces: a line may break between any two of their units. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+/**
+ * A line's words, grouped so syllables of one word ("Some", "thing ") stay
+ * on one line: each group runs up to a word that ends in a space, or to a
+ * boundary next to Chinese or Japanese text, which has no spaces. Held notes
+ * are split into letters, which swell one after another.
+ */
+export function sungGroups(words: Word[]): SungUnit[][] {
+  const groups: SungUnit[][] = [];
+  let group: SungUnit[] = [];
+  words.forEach((w, index) => {
+    const body = w.text.trimEnd();
+    const space = w.text.slice(body.length);
+    const letters = graphemes(body);
+    group.push({ index, body, space, ...(w.end - w.start >= HELD_MS && letters.length > 1 ? { letters } : {}) });
+    const next = words[index + 1]?.text ?? '';
+    if (space || UNSPACED.test(Array.from(body).at(-1) ?? '') || UNSPACED.test(Array.from(next)[0] ?? '')) {
+      groups.push(group);
+      group = [];
+    }
+  });
+  if (group.length) groups.push(group);
+  return groups;
+}
+
+/** How far a sung word floats, and where it rests until the line ends. */
+const REST = 'translateY(-0.05em)';
+/** Drift past this is a seek: jump straight there. Anything less is eased out. */
+const JUMP_MS = 250;
+/** Small drift is closed by running up to 25% fast or slow, never by a jump. */
+const MAX_NUDGE = 0.25;
+const NUDGE_PER_MS = 1 / 400;
+const RELEASE_MS = 450;
+/**
+ * The fill: a soft-edged mask sweeps the bright copy across. The mask is
+ * 2.2 words wide with a soft edge a fifth of the word wide at its centre, so
+ * the edge's leading side meets the word as the word starts and its trailing
+ * side leaves as the word ends: the light tracks the voice, never behind it.
+ */
+const SWEEP: Keyframe[] = [{ maskPosition: '100% 0' }, { maskPosition: '0% 0' }];
+
+type Track = { anim: Animation; end: number };
+let serial = 0;
+
+/**
+ * One sung line, animated with WAAPI. Every animation is laid out up front
+ * from the word timing, so the browser runs the motion on its own clock;
+ * the frame loop only corrects drift, pauses and seeks. Nothing overshoots:
+ * words ease up as they're sung, held notes swell letter by letter and
+ * settle, and a soft glow follows the voice.
+ */
+export class SungLine {
+  private tracks: Track[] = [];
+  private moving: HTMLElement[] = [];
+  private glowing: HTMLElement[] = [];
+  private filling: HTMLElement[] = [];
+  private readonly base: number;
+  private readonly id = String(++serial);
+
+  constructor(private readonly el: HTMLElement, words: Word[], private readonly reduced: boolean) {
+    this.base = words[0]?.start ?? 0;
+    // a line sung again (a seek back) drops whatever its last release left running
+    for (const a of el.getAnimations({ subtree: true })) a.cancel();
+    el.dataset.sing = this.id;
+    el.classList.add('sing');
+    const units = el.querySelectorAll<HTMLElement>('[data-w]');
+    words.forEach((w, i) => {
+      const unit = units[i];
+      if (!unit) return;
+      if (unit.querySelector('[data-c]')) this.held(unit, w);
+      else this.word(unit, w);
+    });
+  }
+
+  private add(target: HTMLElement, keyframes: Keyframe[], start: number, duration: number, extra: KeyframeAnimationOptions = {}) {
+    const anim = target.animate(keyframes, { delay: start - this.base, duration: Math.max(1, duration), fill: 'both', ...extra });
+    anim.pause();
+    this.tracks.push({ anim, end: start - this.base + Math.max(1, duration) });
+  }
+
+  private word(unit: HTMLElement, w: Word) {
+    const dur = w.end - w.start;
+    this.filling.push(unit);
+    // the bright copy sweeps across in time with the voice
+    this.add(unit, SWEEP, w.start, dur, {
+      pseudoElement: '::after',
+      easing: this.reduced ? 'steps(1, jump-start)' : 'linear',
+    });
+    if (this.reduced) return;
+    this.moving.push(unit);
+    this.glowing.push(unit);
+    this.add(unit, [{ transform: 'none' }, { transform: REST }], w.start, Math.min(700, Math.max(380, dur)), { easing: EASE_OUT });
+    // a little light as it's sung, gone shortly after
+    const window = dur + 600;
+    this.add(unit, [
+      { opacity: 0, easing: EASE_OUT },
+      { opacity: 0.42, offset: dur / window, easing: EASE_OUT },
+      { opacity: 0 },
+    ], w.start, window, { pseudoElement: '::before' });
+  }
+
+  private held(unit: HTMLElement, w: Word) {
+    const letters = [...unit.querySelectorAll<HTMLElement>('[data-c]')];
+    const n = letters.length;
+    const dur = w.end - w.start;
+    // the fill crosses the word over the whole note, in time with the voice;
+    // the swell rolls through the letters in its first half
+    const slice = (dur * 0.55) / n;
+    const fill = dur / n;
+    letters.forEach((ch, i) => {
+      const start = w.start + slice * i;
+      this.filling.push(ch);
+      if (this.reduced) {
+        // reduced motion: the whole word lights at once, nothing moves
+        this.add(ch, SWEEP, w.start, dur, { pseudoElement: '::after', easing: 'steps(1, jump-start)' });
+        return;
+      }
+      this.moving.push(ch);
+      this.glowing.push(ch);
+      this.add(ch, SWEEP, w.start + fill * i, fill, { pseudoElement: '::after', easing: 'linear' });
+      const window = w.end + 400 - start;
+      const peak = Math.min(0.4, 420 / window);
+      const hold = Math.max(peak + 0.05, (w.end - start) / window);
+      this.add(ch, [
+        { transform: 'none', easing: EASE_OUT },
+        { transform: 'translateY(-0.1em) scale(1.12)', offset: peak, easing: EASE_IN_OUT },
+        { transform: 'translateY(-0.085em) scale(1.08)', offset: hold, easing: EASE_IN_OUT },
+        { transform: REST },
+      ], start, window);
+      this.add(ch, [
+        // the light blooms out with the swell, breathes while the note is held, then pulls in
+        { opacity: 0, transform: 'scale(0.96)', easing: EASE_OUT },
+        { opacity: 0.82, transform: 'scale(1.02)', offset: peak, easing: EASE_IN_OUT },
+        { opacity: 0.7, transform: 'none', offset: hold, easing: EASE_IN_OUT },
+        { opacity: 0.18, transform: 'none' },
+      ], start, window, { pseudoElement: '::before' });
+    });
+  }
+
+  /** Keeps every animation on the playhead. Cheap when nothing drifted. */
+  sync(position: number, playing: boolean) {
+    const t = position - this.base;
+    // This frame's time: placing an animation by its start time takes effect
+    // now, where play() would wait a frame or two and start behind.
+    const frame = Number(document.timeline.currentTime ?? 0);
+    for (const { anim, end } of this.tracks) {
+      const now = Number(anim.currentTime ?? 0);
+      if (!playing) {
+        if (anim.playState !== 'paused') anim.pause();
+        if (Math.abs(now - t) > 1) anim.currentTime = t;
+        continue;
+      }
+      // finished and still behind us: leave it resting on its last frame
+      if (anim.playState === 'finished' && t >= end) continue;
+      const drift = t - now;
+      // a finished animation stays finished whatever its rate: place it again
+      if (Math.abs(drift) > JUMP_MS || anim.playState === 'paused' || anim.playState === 'finished') {
+        anim.playbackRate = 1;
+        anim.startTime = frame - t;
+      } else {
+        // the lyrics clock eases toward the reported position; follow it by
+        // speed, so the sweep never hops
+        const rate = 1 + Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, drift * NUDGE_PER_MS));
+        if (Math.abs(anim.playbackRate - rate) > 0.02) anim.updatePlaybackRate(rate);
+      }
+    }
+  }
+
+  /** The line is over: everything eases home from wherever it is. A seek cuts straight away. */
+  release(animate: boolean) {
+    const { el } = this;
+    if (!animate) {
+      for (const { anim } of this.tracks) anim.cancel();
+      return el.classList.remove('sing');
+    }
+    const from = this.moving.map((u) => getComputedStyle(u).transform);
+    const glow = this.glowing.map((u) => getComputedStyle(u, '::before').opacity);
+    for (const { anim } of this.tracks) if (anim.effect && (anim.effect as KeyframeEffect).pseudoElement !== '::after') anim.cancel();
+    const opts = { duration: RELEASE_MS, easing: EASE_OUT, fill: 'both' as const };
+    const out: Animation[] = [];
+    this.moving.forEach((u, i) => {
+      if (from[i] && from[i] !== 'none') out.push(u.animate([{ transform: from[i]! }, { transform: 'none' }], opts));
+    });
+    this.glowing.forEach((u, i) => out.push(u.animate([{ opacity: glow[i] }, { opacity: 0 }], { ...opts, pseudoElement: '::before' })));
+    // the bright copy fades as the line dims, rather than the fill snapping off
+    this.filling.forEach((u) => out.push(u.animate([{ opacity: 1 }, { opacity: 0 }], { ...opts, duration: 300, pseudoElement: '::after' })));
+    setTimeout(() => {
+      if (el.dataset.sing !== this.id) return; // sung again since; the new SungLine owns it
+      for (const { anim } of this.tracks) anim.cancel();
+      for (const a of out) a.cancel();
+      el.classList.remove('sing');
+    }, RELEASE_MS + 20);
+  }
+}

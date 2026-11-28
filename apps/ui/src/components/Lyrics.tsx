@@ -1,28 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { TrackRef } from '@cadence/protocol';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { LyricsSource, TrackRef } from '@cadence/protocol';
+import { fromTimed, parseLyrics, type Line, type Word } from './lyricLines';
+import { sungGroups, SungLine, type SungUnit } from './wordSync';
+import { nextLyricsPosition, type LyricsClock } from './lyricsClock';
 import { positionNow, prefersReducedMotion } from '../hooks';
 import { session } from '../session';
 import { formatTime } from '../format';
 import { useTrackLyrics, type TrackLyrics } from './useTrackLyrics';
 
-type Line = { time: number; text: string };
-
-/** Parse LRC text into timed lines. An `[offset:]` tag follows the LRC convention: positive shows lines sooner. */
-function parseLyrics(raw: string): Line[] {
-  const lines: Line[] = [];
-  let offsetMs = 0;
-  for (const row of raw.split(/\r?\n/)) {
-    const off = row.match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
-    if (off) { offsetMs = Number(off[1]); continue; }
-    const stamps = [...row.matchAll(/\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    const text = row.replace(/\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]/g, '').trim();
-    if (!text) continue;
-    for (const stamp of stamps) {
-      lines.push({ time: Number(stamp[1]) * 60000 + Number(stamp[2]) * 1000 + Number((stamp[3] ?? '').padEnd(3, '0')) - offsetMs, text });
-    }
-  }
-  return lines.sort((a, b) => a.time - b.time);
-}
+const SOURCE_NAMES: Record<LyricsSource, string> = { 'apple-music': 'Apple Music', lrclib: 'LRCLIB' };
 
 /** Scroll the viewport so `line` sits in its vertical centre. */
 function centreOn(viewport: HTMLElement, line: HTMLElement, behavior: ScrollBehavior): void {
@@ -65,6 +51,27 @@ function LyricsTools({ lyrics, synced }: { lyrics: TrackLyrics; synced: boolean 
   );
 }
 
+/** A word as the sung line animates it: a box that can float, with its letters split out when held. */
+function SungWords({ words }: { words: Word[] }) {
+  const groups = useMemo(() => sungGroups(words), [words]);
+  const unit = (u: SungUnit) =>
+    u.letters ? (
+      <span data-w className="w held" key={u.index}>
+        {u.letters.map((ch, j) => (
+          <span data-c data-t={ch} className="ch" key={j}>{ch}</span>
+        ))}
+      </span>
+    ) : (
+      <span data-w data-t={u.body} className="w" key={u.index}>{u.body}</span>
+    );
+  return groups.map((g, i) => {
+    const space = g[g.length - 1]!.space;
+    // syllables of one word never break across lines
+    const body = g.length > 1 ? <span className="wg">{g.map(unit)}</span> : unit(g[0]!);
+    return <Fragment key={i}>{body}{space}</Fragment>;
+  });
+}
+
 /** Index of the last line at or before `position` (-1 before the first); `hint` is the previous answer. */
 function lineAt(lines: Line[], position: number, hint: number): number {
   if (hint >= -1 && (hint < 0 || lines[hint]!.time <= position) && (hint + 1 >= lines.length || lines[hint + 1]!.time > position)) return hint;
@@ -87,7 +94,9 @@ function lineAt(lines: Line[], position: number, hint: number): number {
 export function Lyrics({ track }: { track: TrackRef }) {
   const lyrics = useTrackLyrics(track);
   const raw = lyrics.text;
-  const lines = useMemo(() => parseLyrics(raw ?? ''), [raw]);
+  const timed = lyrics.lines;
+  const lines = useMemo(() => (timed?.length ? fromTimed(timed) : parseLyrics(raw ?? '')), [raw, timed]);
+  const wordTimed = lines.length > 0 && lines.every((l) => l.words);
   // Read every frame, so a nudge lands without restarting the follow loop.
   const offsetRef = useRef(lyrics.offsetMs);
   useLayoutEffect(() => {
@@ -120,12 +129,41 @@ export function Lyrics({ track }: { track: TrackRef }) {
     let frame = 0;
     let active = -2;
     let activeWasInitial = true;
-    const tick = () => {
-      const position = positionNow() - offsetRef.current;
+    // The sung line's word motion, scheduled up front; the loop only keeps it on the playhead.
+    let sung: SungLine | undefined;
+    let sungEl: HTMLElement | undefined;
+    let sungEnd = 0;
+    // Lines whose words are still being sung after the next line began (overlapping vocals).
+    let lingering: { line: SungLine; el: HTMLElement; end: number }[] = [];
+    let clock: LyricsClock | undefined;
+    const tick = (time: number) => {
+      // Smoothed: the raw clock steps back and forth as reports arrive.
+      const { playing, seekRevision } = session.runtime.clock;
+      // An explicit seek cuts lines still finishing; only playing through lets them linger.
+      const seeked = clock !== undefined && clock.revision !== seekRevision;
+      if (seeked) {
+        lingering.forEach((l) => l.line.release(false));
+        lingering = [];
+      }
+      const smooth = nextLyricsPosition(positionNow(), time, clock, playing, seekRevision);
+      clock = { position: smooth, time, revision: seekRevision };
+      const position = smooth - offsetRef.current;
       const next = lineAt(lines, position, active);
       if (next !== active) {
+        const line = lines[next];
+        const wordTimes = line?.words ? [...line.words, ...(line.bg ?? [])] : [];
         const wasInitial = active === -2;
-        activeWasInitial = wasInitial || Math.abs(next - active) > 1;
+        activeWasInitial = wasInitial || seeked || Math.abs(next - active) > 1;
+        // the line just sung eases home once its last word ends; a seek or skip cuts it at once
+        if (sung && sungEl && !activeWasInitial && next > active && sungEnd > position) {
+          lingering.push({ line: sung, el: sungEl, end: sungEnd });
+        } else sung?.release(!activeWasInitial);
+        if (activeWasInitial) {
+          lingering.forEach((l) => l.line.release(false));
+          lingering = [];
+        }
+        sung = undefined;
+        sungEl = undefined;
         active = next;
         const viewport = scrollRef.current;
         if (viewport) {
@@ -140,6 +178,12 @@ export function Lyrics({ track }: { track: TrackRef }) {
             el.classList.toggle('d3', dist >= 3);
           });
           const target = elements[Math.max(0, next)];
+          if (wordTimes.length && next >= 0 && target) {
+            lingering = lingering.filter((l) => l.el !== target);
+            sung = new SungLine(target, wordTimes, prefersReducedMotion());
+            sungEl = target;
+            sungEnd = Math.max(...wordTimes.map((w) => w.end));
+          }
           if (target && Date.now() > manualUntil.current) {
             // First position set snaps; subsequent line changes glide.
             const instant = prefersReducedMotion() || activeWasInitial;
@@ -148,6 +192,15 @@ export function Lyrics({ track }: { track: TrackRef }) {
           }
         }
       }
+      sung?.sync(position, playing);
+      lingering = lingering.filter((l) => {
+        if (position < l.end) {
+          l.line.sync(position, playing);
+          return true;
+        }
+        l.line.release(true);
+        return false;
+      });
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -159,14 +212,27 @@ export function Lyrics({ track }: { track: TrackRef }) {
     window.addEventListener('resize', onResize);
     return () => {
       cancelAnimationFrame(frame);
+      sung?.release(false);
+      lingering.forEach((l) => l.line.release(false));
       window.removeEventListener('resize', onResize);
     };
   }, [lines]);
 
+  const credit = lyrics.source && <footer className="lyrics-credit">Lyrics from {SOURCE_NAMES[lyrics.source]}</footer>;
+
   if (!raw?.trim()) {
+    // Still looking: an empty pane, not a "no lyrics" that flips a moment later.
+    if (lyrics.loading) {
+      return (
+        <>
+          <div className="lyrics-empty" aria-busy="true" />
+          <LyricsTools lyrics={lyrics} synced={false} />
+        </>
+      );
+    }
     return (
       <>
-        <div className="lyrics-empty">No lyrics available for this track.</div>
+        <div className="lyrics-empty">{lyrics.instrumental ? 'This track is instrumental.' : 'No lyrics available for this track.'}</div>
         <LyricsTools lyrics={lyrics} synced={false} />
       </>
     );
@@ -174,7 +240,10 @@ export function Lyrics({ track }: { track: TrackRef }) {
   if (!lines.length) {
     return (
       <>
-        <div className="lyrics-plain">{raw}</div>
+        <div className="lyrics-plain">
+          {raw}
+          {credit}
+        </div>
         <LyricsTools lyrics={lyrics} synced={false} />
       </>
     );
@@ -184,7 +253,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
       <div
         className="lyrics-scroll"
         ref={scrollRef}
-        aria-label="Synced lyrics"
+        aria-label={wordTimed ? 'Synced lyrics, word by word' : 'Synced lyrics'}
         tabIndex={0}
         onWheel={() => unpause()}
         onPointerDown={() => unpause(6000)}
@@ -205,13 +274,26 @@ export function Lyrics({ track }: { track: TrackRef }) {
           <p
             data-lyric
             key={`${line.time}-${i}`}
+            className={line.words ? 'wt' : undefined}
             tabIndex={-1}
             title={`Jump to ${formatTime(Math.max(0, line.time + lyrics.offsetMs))}`}
             onClick={() => session.seek(line.time + lyrics.offsetMs)}
           >
-            {line.text}
+            {line.words ? (
+              <>
+                <SungWords words={line.words} />
+                {line.bg && (
+                  <span className="lyric-bg">
+                    <SungWords words={line.bg} />
+                  </span>
+                )}
+              </>
+            ) : (
+              line.text
+            )}
           </p>
         ))}
+        {credit}
       </div>
       <LyricsTools lyrics={lyrics} synced />
       {!following && (

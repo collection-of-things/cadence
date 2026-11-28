@@ -1,5 +1,6 @@
 /* ============ Motion ============
-   Every animation in the app lives in this file. The rules:
+   Every animation in the app lives in this file, except the sung lyric's
+   word motion, which is timed to the song (components/wordSync.ts). The rules:
    - Opacity and transform wherever possible, so they run off the main
      thread. Button colours, the sung lyric and the shell's edges are the
      exceptions.
