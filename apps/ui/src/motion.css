@@ -43,6 +43,18 @@
 .svc-tile { transition: opacity 200ms ease; }
 .side-chevron { transition: opacity 110ms ease; }
 
+/* volume: the readout fades in on press, out quicker; the bar's fill
+   brightens. Waves and the mute cross ease only while the pointer is on
+   the control, so M and Ctrl+arrows land instantly. */
+.vol-tip { transition: opacity 100ms var(--ease-out); }
+.vol[data-pressed] .vol-tip { transition: opacity 150ms ease-out; }
+:root[data-input='keyboard'] .vol-rail:focus-visible .vol-tip { transition: none; }
+.vol-fill { transition: background-color var(--t-fade) ease; }
+@media (hover: hover) and (pointer: fine) {
+  .vol:hover :is(.spk-wave, .spk-cross) { transition: opacity var(--t-fade) ease-out; }
+}
+.vol[data-pressed] .spk-wave { transition: opacity var(--t-fade) ease-out; }
+
 /* the side panels */
 .stage { transition: box-shadow 140ms ease-out; }
 .side-panel, .app > .sidebar { transition: opacity 200ms ease; }
@@ -172,6 +184,38 @@
     .playerbar.is-floating { left: calc(var(--stage-l) + var(--pb-inset)); right: calc(max(var(--rail), var(--gap)) + var(--pb-inset)); }
   }
 
+  /* volume: grabbing swells the bar fast (press feedback, 160ms) and it
+     narrows faster still on release (200ms; 120ms back from hover). Past
+     either end it stretches 1:1 under the pointer: VolumeControl.tsx writes
+     the stretch inline and sets [data-stretching], which is the only time
+     the stretch's transitions are off. On release they come back and carry
+     it home on the house spring from wherever it is on screen — no bounce,
+     since the bar was dragged, not thrown — and grabbing it again mid-settle
+     lets the settle finish instead of snapping. */
+  .vol-bar {
+    transition:
+      transform var(--t-spring) var(--spring-ui),
+      clip-path 200ms var(--ease-out),
+      background-color var(--t-fade) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .vol-rail:hover .vol-bar { transition: transform var(--t-spring) var(--spring-ui), clip-path 120ms ease, background-color var(--t-fade) ease; }
+  }
+  .vol[data-pressed] .vol-bar { transition: transform var(--t-spring) var(--spring-ui), clip-path 160ms var(--ease-out), background-color var(--t-fade) ease; }
+  .vol[data-stretching] .vol-bar { transition: clip-path 160ms var(--ease-out), background-color var(--t-fade) ease; }
+  .vol-icon { transition: transform var(--t-spring) var(--spring-ui); }
+  .vol[data-stretching] .vol-icon { transition: none; }
+  /* the readout grows out of the bar from its bottom edge */
+  .vol-tip { transform: translateX(-50%) translateY(3px) scale(0.92); transition: opacity 100ms var(--ease-out), transform 100ms var(--ease-out), translate var(--t-spring) var(--spring-ui); }
+  .vol[data-pressed] .vol-tip { transform: translateX(-50%); transition: opacity 150ms ease-out, transform 160ms var(--ease-out), translate var(--t-spring) var(--spring-ui); }
+  .vol[data-stretching] .vol-tip { transition: opacity 150ms ease-out, transform 160ms var(--ease-out); }
+  :root[data-input='keyboard'] .vol-rail:focus-visible .vol-tip { transform: translateX(-50%); }
+  .spk-cross { transform: scale(0.7); transform-origin: 18px 12px; }
+  .spk-cross[data-on] { transform: none; }
+  @media (hover: hover) and (pointer: fine) {
+    .vol:hover .spk-cross { transition: opacity var(--t-fade) ease-out, transform var(--t-fade) ease-out; }
+  }
+
   /* each surface enters from what opened it and leaves the same way */
   .npf-nav { transition: opacity 200ms ease-out, transform var(--t-spring) var(--spring-ui); }
   .toast { transition: opacity 180ms ease-out, transform 240ms var(--ease-out); }
@@ -192,4 +236,5 @@
 }
 
 /* Keyboard-initiated changes land on the next frame (see instant.ts). */
+:root[data-instant] :is(.vol-bar, .vol-fill, .vol-tip, .vol-icon, .spk-wave, .spk-cross) { transition: none !important; }
 :root[data-instant] :is(.app, .app > .sidebar, .stage, .ambient, .side-panel, .side-switch-ind, .playerbar, .ambient-veil, .npf-art, .npf-art img, .npf-lyrics, .npf-corner, .page) { transition: none !important; }

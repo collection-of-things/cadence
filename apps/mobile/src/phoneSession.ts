@@ -1,5 +1,5 @@
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer, type AudioStatus } from 'expo-audio';
-import type { QueueItem, QueueState } from '@cadence/protocol';
+import { volumeGainToLevel, volumeLevelToGain, type QueueItem, type QueueState } from '@cadence/protocol';
 import { artistLine, artworkUri, isStreamable, mediaUri } from './tracks';
 
 export interface PhoneState {
@@ -88,13 +88,13 @@ export class PhoneSession {
     if (this.state.active) this.player?.play();
   }
 
-  /** The player's own volume, 0..1. */
+  /** The player's volume level, 0..1 — the slider position, not the element's linear gain. */
   volume(): number {
-    return this.player?.volume ?? 1;
+    return this.player === null ? 1 : volumeGainToLevel(this.player.volume);
   }
 
   setVolume(volume: number): void {
-    if (this.player !== null) this.player.volume = Math.min(1, Math.max(0, volume));
+    if (this.player !== null) this.player.volume = volumeLevelToGain(Math.min(1, Math.max(0, volume)));
   }
 
   /** Jump to a queue item by desktop queue id. False when the phone's copy of the queue lacks it. */

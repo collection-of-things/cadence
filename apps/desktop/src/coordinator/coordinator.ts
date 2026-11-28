@@ -14,6 +14,7 @@ import type {
   RouteErrorCode,
   RouteId,
 } from "@cadence/protocol";
+import { volumeLevelToGain } from "@cadence/protocol";
 import type { AdapterRegistry } from "../adapters/registry.js";
 import { RouteError } from "../adapters/route-error.js";
 import { isFidelityCapable, isReplayGainCapable, isRestartRestorable } from "../adapters/types.js";
@@ -690,7 +691,7 @@ export class Coordinator {
       // Volume lands before the track starts — the incoming route must not
       // sound briefly at a stale/default level (muted startup especially).
       this.volume = this.volumeByRoute.get(route) ?? this.volume;
-      await this.withTimeout(adapter.setVolume(this.muted ? 0 : this.volume), 10_000, "adapter.setVolume");
+      await this.withTimeout(adapter.setVolume(this.outputGain()), 10_000, "adapter.setVolume");
       await this.withTimeout(adapter.play(item, lease, playOpts), 20_000, "adapter.play");
     } catch (cause) {
       // A timed-out play may still have started audio underneath us — issue
@@ -839,12 +840,20 @@ export class Coordinator {
     }
   }
 
+  /**
+   * The gain adapters receive. `volume` is the user's level (slider
+   * position); engines get it through the perceptual taper, so adapters only
+   * ever see linear amplitude.
+   */
+  private outputGain(): number {
+    return this.muted ? 0 : volumeLevelToGain(this.volume);
+  }
+
   private async applyEffectiveVolume(): Promise<void> {
     const adapter = this.activeAdapter;
     if (adapter === null) return;
-    const effective = this.muted ? 0 : this.volume;
     try {
-      await this.withTimeout(adapter.setVolume(effective), 10_000, "adapter.setVolume");
+      await this.withTimeout(adapter.setVolume(this.outputGain()), 10_000, "adapter.setVolume");
     } catch (cause) {
       this.emitError(adapter.route, this.lease?.queueId, `setVolume failed: ${msg(cause)}`, true);
     }

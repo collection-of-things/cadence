@@ -105,19 +105,15 @@
 
 /* ---- right: volume and panels ---- */
 .playerbar .pb-right { grid-area: right; justify-self: end; display: flex; align-items: center; gap: 2px; }
-.playerbar .pb-right .vol { margin-right: 8px; }
+.playerbar .pb-right .vol { --vol-w: 104px; margin-right: 8px; }
 .playerbar .pb-right .vol .ctl-btn { color: var(--t1); }
-.playerbar .pb-right .vol-input { width: 104px; }
-.playerbar .vol-input::-webkit-slider-runnable-track { height: 5px; border-radius: 5px; background: linear-gradient(to right, var(--t1) calc(var(--p) * 100%), oklch(1 0 0 / 0.2) 0); }
-/* the volume knob stays visible */
-.playerbar .vol-input::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -4.5px; opacity: 1; }
 .playerbar .pb-right .ctl-btn.is-on { color: var(--t1); background: oklch(1 0 0 / 0.12); }
 
 @container pill (max-width: 1040px) {
   .pb-now .route-badge { display: none; }
 }
 @container pill (max-width: 860px) {
-  .playerbar .pb-right .vol-input { display: none; }
+  .playerbar .pb-right .vol-rail { display: none; }
   .playerbar .pb-right .vol { margin-right: 0; }
   .pb-sub { font-size: var(--fs-caption); }
 }
