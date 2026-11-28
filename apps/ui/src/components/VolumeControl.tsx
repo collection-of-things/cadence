@@ -36,13 +36,11 @@ export function VolumeControl() {
   const muted = useUi((s) => s.snapshot.muted);
   const [pressed, setPressed] = useState(false);
   // The level this control last sent. Snapshots for earlier sends can still
-  // arrive while dragging, so the bar shows this until the coordinator
-  // echoes it back (or a moment after release, if a send fails).
+  // arrive while dragging and just after, and the store's own optimistic
+  // write makes them indistinguishable from an echo, so the bar shows this
+  // through the drag and for a moment after release.
   const [sent, setSent] = useState<number | null>(null);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    if (!pressed && sent !== null && Math.abs(volume - sent) < 1e-9) setSent(null);
-  }, [pressed, sent, volume]);
   useEffect(() => () => clearTimeout(settleTimer.current), []);
   const shown = muted ? 0 : sent ?? volume;
   const pct = Math.round(shown * 100);
@@ -102,12 +100,14 @@ export function VolumeControl() {
     }
     rect.current = null;
     setPressed(false);
-    settleTimer.current = setTimeout(() => setSent(null), 1000);
+    settleTimer.current = setTimeout(() => setSent(null), 600);
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !railRef.current) return;
     e.preventDefault();
+    // A release timer from the last drag must not clear this one's level.
+    clearTimeout(settleTimer.current);
     e.currentTarget.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
     rect.current = railRef.current.getBoundingClientRect();
@@ -144,7 +144,8 @@ export function VolumeControl() {
         aria-label={muted ? 'Unmute' : 'Mute'}
         aria-pressed={muted}
         title={muted ? 'Unmute (M)' : 'Mute (M)'}
-        onClick={() => session.toggleMute()}
+        // detail 0: Space/Enter on the focused button, which lands without motion.
+        onClick={(e) => (e.detail === 0 ? withoutMotion(() => session.toggleMute()) : session.toggleMute())}
       >
         <span ref={iconRef} className="vol-icon">
           <SpeakerLevelIcon size={18} level={shown} muted={muted} />
