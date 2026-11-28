@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoordinatorEvent, QueueItem } from "@cadence/protocol";
-import { AppleMusicKitAdapter } from "../src/adapters/providers/apple-musickit.js";
+import { AppleMusicKitAdapter, CANT_REACH_APPLE_MUSIC, REACHABILITY_PROBE } from "../src/adapters/providers/apple-musickit.js";
 import { AdapterRegistry } from "../src/adapters/registry.js";
 import { Coordinator } from "../src/coordinator/coordinator.js";
 import { SettingsStore } from "../src/coordinator/settings-store.js";
@@ -31,6 +31,8 @@ class PageSession {
   authorizeGate: Promise<boolean> | null = null;
   /** MusicKit's isAuthorized, as the page's controller reports it. */
   authorized = true;
+  /** The page's answer to the reachability probe after a failed start. */
+  reachable: "online" | "offline" | "unknown" = "online";
   /** Rejection for the controller's play() — as requireFullPlayback throws. */
   playError: Error | null = null;
   private popupCloseHandlers: Array<() => void> = [];
@@ -39,6 +41,7 @@ class PageSession {
   async eval(expression: string): Promise<unknown> {
     this.evals.push(expression);
     if (expression === "window.__cadenceCtl.isAuthorized()") return this.authorized;
+    if (expression === REACHABILITY_PROBE) return this.reachable;
     if (expression.startsWith("window.__cadenceCtl.play(")) {
       if (this.playError) throw this.playError;
       return this.playGate ?? true;
@@ -319,6 +322,28 @@ describe("signed-out Apple playback", () => {
     expect(errs).toHaveLength(1);
     expect(errs[0]).toMatchObject({ code: "unauthenticated", retriable: false });
     expect(r.coordinator.getSnapshot().lastError).toMatchObject({ code: "unauthenticated", retriable: false });
+  });
+
+  it("names a lost connection instead of MusicKit's symptom", async () => {
+    const r = rig();
+    r.page.playError = new Error("MusicKit did not confirm that playback started.");
+    r.page.reachable = "offline";
+
+    await r.coordinator.handleCommand({ kind: "setQueue", items: [appleItem("a")], startIndex: 0 });
+
+    const errs = errors(r.events);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatchObject({ message: CANT_REACH_APPLE_MUSIC, retriable: true, code: "offline" });
+  });
+
+  it("keeps MusicKit's message when the connection check can't tell", async () => {
+    const r = rig();
+    r.page.playError = new Error("network down");
+    r.page.reachable = "unknown";
+
+    await r.coordinator.handleCommand({ kind: "setQueue", items: [appleItem("a")], startIndex: 0 });
+
+    expect(errors(r.events)[0]).toMatchObject({ message: "Apple Music play failed: network down", retriable: true });
   });
 
   it("reports an unexpected play failure once, as retriable", async () => {

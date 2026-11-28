@@ -58,6 +58,22 @@ const START_EVAL_MS = 18_000;
 const RESUME_EVAL_MS = 9_000;
 /** Apple's license server refused this build's DRM (Widevine) — on macOS
  * and Windows that means Electron lacks a production VMP signature. */
+export const CANT_REACH_APPLE_MUSIC = "Can't reach Apple Music. Check your internet connection.";
+/**
+ * Asked of the page after a failed start: is Apple Music reachable from the
+ * player's own network session? Only a definite answer counts — the browser
+ * reporting no network, or the request failing outright (no connection, DNS
+ * failure). A slow answer is "unknown", so a sluggish network is never
+ * blamed for an unrelated failure.
+ */
+export const REACHABILITY_PROBE = `(async () => {
+  if (navigator.onLine === false) return "offline";
+  const timeout = new Promise((resolve) => setTimeout(() => resolve("unknown"), 1200));
+  const probe = fetch("https://amp-api.music.apple.com/", { method: "HEAD", mode: "no-cors", cache: "no-store" })
+    .then(() => "online", () => "offline");
+  return Promise.race([probe, timeout]);
+})()`;
+
 const DRM_LICENSE_REFUSED =
   "Apple Music refused the playback license for this Cadence build. On macOS, Electron must be VMP-signed with Castlabs EVS (see README: Apple Music on macOS).";
 
@@ -417,7 +433,7 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   }
 
   /** Type a MusicKit play/resume rejection so the listener gets the right
-   * action: sign in, subscribe, or try again. Auth is asked of the page
+   * action: reconnect, sign in, subscribe, or try again. Auth is asked of the page
    * rather than parsed from the message — the page is the authority. */
   private async playbackFailure(e: unknown): Promise<Error> {
     if (e instanceof RouteError) return e;
@@ -427,9 +443,15 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     if (/MEDIA_LICENSE|-42585/.test(message)) {
       return new RouteError(DRM_LICENSE_REFUSED, { retriable: false, code: "drm-license" });
     }
-    const authorized = await this.session
-      .eval<boolean>(`window.__cadenceCtl.isAuthorized()`, 1_500)
-      .catch(() => null);
+    // Offline, MusicKit only reports its symptoms ("did not confirm that
+    // playback started", a failed catalog request), so ask about the
+    // connection directly. Both probes share the auth probe's old budget.
+    const [reachable, authorized] = await Promise.all([
+      this.session.eval<string>(REACHABILITY_PROBE, 1_500).catch(() => "unknown"),
+      this.session.eval<boolean>(`window.__cadenceCtl.isAuthorized()`, 1_500).catch(() => null),
+    ]);
+    // Offline first: a lost connection can also fail the auth check.
+    if (reachable === "offline") return new RouteError(CANT_REACH_APPLE_MUSIC, { retriable: true, code: "offline" });
     if (authorized === false) return signInRequired(SIGN_IN_TO_PLAY);
     if (/subscription is required/i.test(message)) {
       return new RouteError(message, { retriable: false, code: "no-subscription" });
