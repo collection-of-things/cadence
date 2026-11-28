@@ -3,6 +3,7 @@ import type {
   ArtworkRef,
   CatalogRequest,
   LibraryQuery,
+  LyricsRequest,
   PlaybackCommand,
   ProviderId,
   QueueItem,
@@ -230,6 +231,42 @@ export function parseLyricsOffset(
   }
   const offsetMs = Math.max(-MAX_LYRICS_OFFSET_MS, Math.min(MAX_LYRICS_OFFSET_MS, Math.round(u.offsetMs)));
   return ok({ trackId: trackId.value, offsetMs });
+}
+
+const MAX_LYRICS_FIELD = 500;
+const MAX_LYRICS_ARTISTS = 20;
+
+const lyricsText = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_LYRICS_FIELD;
+
+/** Parse a LyricsRequest for lyrics.find. */
+export function parseLyricsRequest(u: unknown): Result<LyricsRequest, InvalidIpcPayload> {
+  if (!isObj(u)) return fail("lyrics request must be an object");
+  const route = parseRouteId(u.route);
+  if (!isOk(route)) return err(route.error);
+  if (!lyricsText(u.title) || !u.title.trim()) return fail("lyrics request needs a title");
+  if (
+    !Array.isArray(u.artists) ||
+    u.artists.length > MAX_LYRICS_ARTISTS ||
+    !u.artists.every(lyricsText)
+  ) {
+    return fail("lyrics request artists must be a list of names");
+  }
+  if (typeof u.durationMs !== "number" || !Number.isFinite(u.durationMs) || u.durationMs < 0) {
+    return fail("lyrics request durationMs must be a non-negative number");
+  }
+  if (u.album !== undefined && !lyricsText(u.album)) return fail("lyrics request album must be text");
+  if (u.catalogId !== undefined) {
+    const e = checkId(u.catalogId, "lyrics request catalog");
+    if (e) return err(e);
+  }
+  return ok({
+    route: route.value,
+    title: u.title,
+    artists: u.artists as string[],
+    durationMs: u.durationMs,
+    ...(typeof u.album === "string" && u.album ? { album: u.album } : {}),
+    ...(typeof u.catalogId === "string" ? { catalogId: u.catalogId } : {}),
+  });
 }
 
 /** Parse a LibraryQuery (all fields optional, type-checked). */

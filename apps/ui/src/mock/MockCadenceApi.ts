@@ -6,6 +6,8 @@ import type {
   CatalogPage,
   CatalogRequest,
   CoordinatorEvent,
+  LyricsRequest,
+  LyricsResult,
   LibraryAlbum,
   LibraryQuery,
   PlatformId,
@@ -648,6 +650,27 @@ export class MockCadenceApi implements CadenceApi {
       return () => {
         this.remoteListeners.delete(cb);
       };
+    },
+  };
+
+  /** Mock lyrics, word-timed: Apple tracks get the catalog's lyrics, other streaming tracks LRCLIB's. */
+  lyrics = {
+    find: async (request: LyricsRequest): Promise<LyricsResult | null> => {
+      await new Promise((r) => setTimeout(r, 120));
+      // Local files keep the "no lyrics" state, so its tools stay exercised.
+      if (request.route === 'local') return null;
+      const text = '[00:00.50]Signal on the wire\n[00:04.00]Numbers in the rain';
+      const word = (text: string, startMs: number, endMs: number) => ({ text, startMs, endMs });
+      const lines = [
+        { startMs: 500, endMs: 3400, words: [word('Signal ', 500, 1300), word('on ', 1300, 1700), word('the ', 1700, 2100), word('wire', 2100, 3400)] },
+        {
+          startMs: 4000,
+          endMs: 7600,
+          words: [word('Numbers ', 4000, 5000), word('in ', 5000, 5300), word('the ', 5300, 5700), word('rain', 5700, 7000)],
+          background: [word('(the ', 6600, 7000), word('rain)', 7000, 7600)],
+        },
+      ];
+      return { text, synced: true, lines, source: request.route === 'apple-musickit' ? 'apple-music' : 'lrclib' };
     },
   };
 

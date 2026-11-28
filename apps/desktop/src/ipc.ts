@@ -4,6 +4,7 @@ import type { Coordinator } from "./coordinator/coordinator.js";
 import type { AdapterRegistry } from "./adapters/registry.js";
 import type { LibraryService } from "./library/library-service.js";
 import type { RemoteService } from "./remote/remote-service.js";
+import type { LyricsService } from "./lyrics/lyrics-service.js";
 import { IpcChannels as C } from "./ipc-channels.js";
 import { isOk } from "./result.js";
 import {
@@ -11,6 +12,7 @@ import {
   parseCatalogQuery,
   parseLibraryQuery,
   parseLyricsOffset,
+  parseLyricsRequest,
   parsePaths,
   parsePlaybackCommand,
   parseEqBands,
@@ -44,6 +46,8 @@ export interface IpcDeps {
   };
   /** Phone sync LAN server. */
   readonly remote?: RemoteService;
+  /** Lyrics across the route's provider and LRCLIB. */
+  readonly lyrics?: LyricsService;
 }
 
 function assertOk<T>(r: { _tag: string; value?: T; error?: unknown }): T {
@@ -164,6 +168,11 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
         setTimeout(() => rej(new Error(`catalog on route "${route}" timed out`)), 30_000),
       ),
     ]);
+  });
+
+  ipcMain.handle(C.lyricsFind, async (_e, payload: unknown) => {
+    const request = assertOk(parseLyricsRequest(payload));
+    return deps.lyrics === undefined ? null : deps.lyrics.find(request);
   });
 
   if (deps.platform !== undefined) {
