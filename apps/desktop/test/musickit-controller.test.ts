@@ -450,6 +450,22 @@ describe("real injected MusicKit controller", () => {
     expect(lastState().ended).toBe(true);
   });
 
+  it("reports the media element's exact clock while it agrees with MusicKit, stamped when read", async () => {
+    const { ctl, mk, lastState, player } = await harness();
+    await ctl.play(song, 0);
+    mk.currentPlaybackDuration = 245;
+    mk.currentPlaybackTime = 30;
+    player.element = { currentSrc: "blob:https://music.apple.com/one", currentTime: 30.437 } as Element;
+    const before = Date.now();
+    ctl.state();
+    expect(lastState()).toMatchObject({ positionMs: 30_437 });
+    expect(lastState().sampledAtMs).toBeGreaterThanOrEqual(before);
+    // A reused element still on another stream's time: MusicKit wins.
+    (player.element as Element & { currentTime: number }).currentTime = 200;
+    ctl.state();
+    expect(lastState()).toMatchObject({ positionMs: 30_000 });
+  });
+
   it("recovers a stuck clock only after the stream reached its full duration", async () => {
     vi.useFakeTimers();
     try {
