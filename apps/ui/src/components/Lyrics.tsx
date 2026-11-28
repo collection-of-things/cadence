@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LyricsSource, TrackRef } from '@cadence/protocol';
 import { fromTimed, parseLyrics, type Line, type Word } from './lyricLines';
-import { sungGroups, SungLine, type SungUnit } from './wordSync';
+import { GLIDE_ID, sungGroups, SungLine, type SungUnit } from './wordSync';
 import { nextLyricsPosition, type LyricsClock } from './lyricsClock';
 import { positionNow, prefersReducedMotion } from '../hooks';
 import { session } from '../session';
@@ -10,9 +10,47 @@ import { useTrackLyrics, type TrackLyrics } from './useTrackLyrics';
 
 const SOURCE_NAMES: Record<LyricsSource, string> = { 'apple-music': 'Apple Music', lrclib: 'LRCLIB' };
 
-/** Scroll the viewport so `line` sits in its vertical centre. */
-function centreOn(viewport: HTMLElement, line: HTMLElement, behavior: ScrollBehavior): void {
-  viewport.scrollTo({ top: line.offsetTop - viewport.clientHeight / 2 + line.clientHeight / 2, behavior });
+/** Where a line glide is right now, so the next one carries on from it. */
+function glideOffset(el: HTMLElement): number {
+  const t = getComputedStyle(el).translate;
+  return t && t !== 'none' ? parseFloat(t.split(' ')[1] ?? '0') || 0 : 0;
+}
+
+/**
+ * Scroll the viewport so `line` sits in its vertical centre. With `glide`,
+ * the lines spring there together on --spring-lyric (critically damped, no
+ * bounce), on the compositor: the scroll lands at once, and every line in
+ * view starts from where it was on screen. The browser's smooth scroll ran
+ * on its own short curve and covered half the distance in a frame or two.
+ */
+function centreOn(viewport: HTMLElement, line: HTMLElement, glide: boolean): void {
+  const max = viewport.scrollHeight - viewport.clientHeight;
+  const top = Math.max(0, Math.min(max, line.offsetTop - viewport.clientHeight / 2 + line.clientHeight / 2));
+  const delta = top - viewport.scrollTop;
+  if (!glide || Math.abs(delta) < 1) {
+    // a jump lands everything where it belongs, mid-glide or not
+    if (!glide) for (const a of viewport.getAnimations({ subtree: true })) if (a.id === GLIDE_ID) a.cancel();
+    viewport.scrollTop = top;
+    return;
+  }
+  const root = getComputedStyle(document.documentElement);
+  const easing = root.getPropertyValue('--spring-lyric').trim() || 'ease-out';
+  const duration = parseFloat(root.getPropertyValue('--t-lyric')) || 810;
+  // lines on screen before or after the scroll; the rest just move
+  const from = Math.min(viewport.scrollTop, top) - viewport.clientHeight / 2;
+  const to = Math.max(viewport.scrollTop, top) + viewport.clientHeight * 1.5;
+  const moving = [...viewport.querySelectorAll<HTMLElement>('[data-lyric]')].flatMap((el) => {
+    if (el.offsetTop + el.offsetHeight < from || el.offsetTop > to) return [];
+    // an interrupted glide carries on from where the line is, rather than restart
+    const carried = glideOffset(el);
+    for (const a of el.getAnimations()) if (a.id === GLIDE_ID) a.cancel();
+    return [{ el, offset: delta + carried }];
+  });
+  viewport.scrollTop = top;
+  for (const { el, offset } of moving) {
+    const anim = el.animate([{ translate: `0 ${offset}px` }, { translate: '0 0' }], { duration, easing });
+    anim.id = GLIDE_ID;
+  }
 }
 
 const activeLine = (viewport: HTMLElement | null) => viewport?.querySelector<HTMLElement>('[data-lyric].active') ?? null;
@@ -122,7 +160,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
     // Recenter on the active line right now, not on the next line change.
     const viewport = scrollRef.current;
     const target = activeLine(viewport);
-    if (viewport && target) centreOn(viewport, target, prefersReducedMotion() ? 'instant' : 'smooth');
+    if (viewport && target) centreOn(viewport, target, !prefersReducedMotion());
   }, []);
   useEffect(() => {
     if (!lines.length) return;
@@ -187,7 +225,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
           if (target && Date.now() > manualUntil.current) {
             // First position set snaps; subsequent line changes glide.
             const instant = prefersReducedMotion() || activeWasInitial;
-            centreOn(viewport, target, instant ? 'instant' : 'smooth');
+            centreOn(viewport, target, !instant);
             setFollowing(true);
           }
         }
@@ -207,7 +245,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
     const onResize = () => {
       const viewport = scrollRef.current;
       const target = activeLine(viewport);
-      if (viewport && target && Date.now() > manualUntil.current) centreOn(viewport, target, 'instant');
+      if (viewport && target && Date.now() > manualUntil.current) centreOn(viewport, target, false);
     };
     window.addEventListener('resize', onResize);
     return () => {
