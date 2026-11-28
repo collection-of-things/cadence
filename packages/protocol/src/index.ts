@@ -355,3 +355,4 @@ export * from "./audio-ipc.js";
 export * from "./cadence-api.js";
 export * from "./catalog.js";
 export * from "./remote.js";
+export * from "./volume.js";

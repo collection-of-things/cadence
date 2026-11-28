@@ -245,13 +245,24 @@ describe("coordinator: volume memory + mute", () => {
     // New route starts at the carried-over default volume (0.4 -> 1? default is
     // the last global volume; route-specific memory overrides it only when set
     // on that route).
-    expect(r.provider.volumes.at(-1)).toBe(0.4);
+    expect(r.provider.volumes.at(-1)).toBeCloseTo(0.4 ** 3);
     await r.coordinator.handleCommand({ kind: "setVolume", volume: 0.8 });
     const localId = r.coordinator.getQueue().items[0]?.queueId ?? "";
     await r.coordinator.handleCommand({ kind: "switchRoute", queueId: localId, route: "local" });
     // Back on local, the remembered 0.4 comes back rather than leaking 0.8.
-    expect(r.local.volumes.at(-1)).toBe(0.4);
+    expect(r.local.volumes.at(-1)).toBeCloseTo(0.4 ** 3);
     expect(r.coordinator.getSnapshot().volume).toBe(0.4);
+  });
+
+  it("sends engines the tapered gain while the snapshot keeps the slider level", async () => {
+    const r = rig();
+    await r.coordinator.handleCommand({ kind: "setQueue", items: [fakeItem("a")], startIndex: 0 });
+    await r.coordinator.handleCommand({ kind: "setVolume", volume: 0.5 });
+    expect(r.local.volumes.at(-1)).toBeCloseTo(0.125);
+    expect(r.coordinator.getSnapshot().volume).toBe(0.5);
+    // Headroom above unity stays linear rather than cubing into a 3.4x boost.
+    await r.coordinator.handleCommand({ kind: "setVolume", volume: 1.5 });
+    expect(r.local.volumes.at(-1)).toBe(1.5);
   });
 
   it("mutes by applying volume 0 to the engine, keeping the stored level", async () => {
