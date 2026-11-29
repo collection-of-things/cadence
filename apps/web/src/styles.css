@@ -122,7 +122,7 @@ h2 { font: 600 clamp(31px, 3.5vw, 50px) / 1.08 var(--font-display); letter-spaci
 /* ---- the pinned player story ---- */
 .story { height: 360vh; }
 .story-pin { position: sticky; top: 0; height: 100vh; height: 100svh; display: grid; align-items: center; padding-top: var(--nav-h); overflow: hidden; }
-.story-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: clamp(28px, 4vw, 64px); align-items: center; }
+.story-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 10fr); gap: clamp(28px, 3vw, 48px); align-items: center; }
 .chapters { margin-top: 36px; display: grid; gap: 4px; }
 .chapters li { position: relative; padding: 12px 0 12px 20px; color: #9c958c; transition: color 260ms ease-out; }
 .chapters li::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 2px; border-radius: 2px; background: var(--hair); transition: background-color 260ms ease-out; }
