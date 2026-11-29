@@ -183,6 +183,15 @@ async function main(): Promise<void> {
     app.quit();
     return;
   }
+  // A provider can veto unloading while audio is playing. Override that
+  // veto during app quit so hidden playback windows cannot block shutdown.
+  let quitting = false;
+  app.on("before-quit", () => { quitting = true; });
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-prevent-unload", (event) => {
+      if (quitting) event.preventDefault();
+    });
+  });
   app.on("second-instance", () => {
     const win = BrowserWindow.getAllWindows()[0];
     if (win !== undefined) {
