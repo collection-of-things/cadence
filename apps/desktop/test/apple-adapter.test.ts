@@ -3,7 +3,7 @@
  * covers the council-flagged paths without a live music.apple.com.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { AppleMusicKitAdapter, parseContextRate } from "../src/adapters/providers/apple-musickit.js";
+import { AppleMusicKitAdapter, parseContextRate, sampledAt } from "../src/adapters/providers/apple-musickit.js";
 import { ProviderEvalTimeout } from "../src/adapters/providers/provider-session.js";
 import type { AdapterEvent, QueueItem } from "@cadence/protocol";
 
@@ -743,5 +743,15 @@ describe("apple adapter EQ and audio graph", () => {
     expect(parseContextRate("96k")).toBeNull();
     expect(parseContextRate("44100.5")).toBeNull();
     expect(parseContextRate("1000000")).toBeNull();
+  });
+});
+
+describe("sampledAt", () => {
+  it("uses the page's sample time when it is plausible", () => {
+    expect(sampledAt(9_900, 10_000)).toBe(9_900);
+    expect(sampledAt(undefined, 10_000)).toBe(10_000);
+    expect(sampledAt(10_050, 10_000)).toBe(10_000); // in the future
+    expect(sampledAt(5_000, 10_000)).toBe(10_000); // too old to trust
+    expect(sampledAt(Number.NaN, 10_000)).toBe(10_000);
   });
 });

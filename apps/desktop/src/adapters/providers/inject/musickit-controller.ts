@@ -632,6 +632,10 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     const dur = streamDuration || catalogDuration;
     const posMs = Math.round((mk.currentPlaybackTime || 0) * 1000);
     const element = findElement();
+    // MusicKit's clock is coarse. The media element's is exact; trust it
+    // while it agrees with MusicKit, so a reused element can't mislead.
+    const elementMs = element && Number.isFinite(element.currentTime) ? Math.round(element.currentTime * 1000) : NaN;
+    const clockMs = elementMs > 0 && Math.abs(elementMs - posMs) < 1500 ? elementMs : posMs;
     const preview = mk.previewOnly === true || /\/preview(?:[./]|$)/i.test(element?.currentSrc || '');
     const clipped = !changingQueue && preview && catalogDuration > 0 && streamDuration > 0 &&
       streamDuration + 2000 < catalogDuration &&
@@ -674,7 +678,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
           || st === STATES.stalled || st === STATES.seeking ? 'buffering'
         : st === STATES.stopped ? 'stopped'
         : st === STATES.ended || st === STATES.completed ? 'ended' : 'idle',
-      positionMs: posMs,
+      positionMs: clockMs,
       durationMs: dur,
       playbackAttempt,
       isAuthorized: !!mk.isAuthorized,
@@ -697,7 +701,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       album: item ? item.attributes && item.attributes.albumName : null,
     };
     const j = JSON.stringify(s);
-    if (force || j !== last) { last = j; emit('playerState', s); }
+    // When the position was read, so the app can place it in time exactly.
+    if (force || j !== last) { last = j; emit('playerState', { ...s, sampledAtMs: Date.now() }); }
     if (playing && appended && qi.position >= appended.position) appended = null;
     return s;
   }

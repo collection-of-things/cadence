@@ -19,6 +19,7 @@ import type {
 } from "./index.js";
 import type { CatalogPage, CatalogRequest, PlatformId } from "./catalog.js";
 import type { RemoteStatus } from "./remote.js";
+import type { LyricsRequest, LyricsResult } from "./lyrics.js";
 
 export interface CadenceApi {
   // --- playback -------------------------------------------------------------
@@ -84,6 +85,15 @@ export interface CadenceApi {
      * the message honestly.
      */
     query(route: RouteId, request: CatalogRequest): Promise<CatalogPage>;
+  };
+
+  // --- lyrics -------------------------------------------------------------------
+  lyrics: {
+    /**
+     * Best lyrics for a track across sources: the route's own provider first
+     * (Apple Music), then LRCLIB. Resolves null when no source has any.
+     */
+    find(request: LyricsRequest): Promise<LyricsResult | null>;
   };
 
   // --- search -------------------------------------------------------------------

@@ -1,5 +1,8 @@
 /* ============ Motion ============
-   Every animation in the app lives in this file. The rules:
+   Every animation in the app lives in this file, except the sung lyric's
+   word motion, which is timed to the song (components/wordSync.ts), and the
+   lyrics' scroll to the next line (centreOn in components/Lyrics.tsx), both
+   on --spring-lyric. The rules:
    - Opacity and transform wherever possible, so they run off the main
      thread. Button colours, the sung lyric and the shell's edges are the
      exceptions.
@@ -20,6 +23,12 @@
   /* SHELL_MOVE_MS in SidePanel.tsx matches this */
   --shell-move: 260ms var(--ease-drawer);
   --t-spring: 360ms;
+  /* the lyrics' own spring: critically damped, response 0.6s. Every lyric
+     move (the scroll to the next line, its grow, colour and focus) rides it,
+     so a line change reads as one motion. wordSync.ts and Lyrics.tsx use the
+     same curve. */
+  --spring-lyric: linear(0, 0.03, 0.1, 0.19, 0.287, 0.383, 0.473, 0.555, 0.627, 0.69, 0.743, 0.789, 0.827, 0.859, 0.886, 0.907, 0.925, 0.94, 0.952, 0.961, 0.969, 0.975, 0.98, 0.984, 0.987, 0.99, 0.992, 0.994, 0.995, 0.996, 0.997, 0.998, 1);
+  --t-lyric: 810ms;
   --t-press: 110ms;
   --t-fade: 160ms;
 }
@@ -83,7 +92,7 @@
 }
 
 /* the sung line brightens as the lyrics advance */
-.lyrics-scroll p { transition: color 240ms ease-out; }
+.lyrics-scroll p { transition: color var(--t-lyric) var(--spring-lyric); }
 
 /* switching service swaps the whole library */
 .platform-fade { transition: opacity var(--t-fade) ease-out; }
@@ -174,7 +183,7 @@
   .playerbar { transition: transform var(--t-spring) var(--spring-ui); }
   .npf-art img:not(.is-swap) { transition: transform var(--t-spring) var(--spring-ui); }
   .npf-corner { transition: opacity 220ms ease-out 70ms, transform var(--shell-move); }
-  .npf-lyrics .lyrics-scroll p { transition: color 240ms ease-out, transform var(--t-spring) var(--spring-ui); }
+  .npf-lyrics .lyrics-scroll p { transition: color var(--t-lyric) var(--spring-lyric), transform var(--t-lyric) var(--spring-lyric), filter var(--t-lyric) var(--spring-lyric); }
   /* the floating bar appears exactly where the docked one sat (.npf keeps
      the shell's --rail from the moment it opened) and widens to span the
      window as the room comes up around it */

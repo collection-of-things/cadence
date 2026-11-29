@@ -33,6 +33,7 @@ import { accentRgb, prefs, usePrefs } from './prefs';
 import { useSidebarOpen } from './sidebarOpen';
 import { applyTheme, themeFromPalette } from './theme';
 import { Ambient } from './visuals/Ambient';
+import { typesText } from './keys';
 
 /**
  * True from the commit that changes the shell's shape until its slide ends.
@@ -108,12 +109,31 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // Space is play/pause everywhere but a text field: never a click on the
+    // focused button or row, never a scroll. Capture runs first, so no
+    // element's own Space handling or default action gets a turn.
+    const onSpace = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || e.metaKey || e.ctrlKey || e.altKey || typesText(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      // A focused button activates on keyup; holding Space must not toggle repeatedly.
+      if (e.type === 'keydown' && !e.repeat) session.togglePlay();
+    };
+    window.addEventListener('keydown', onSpace, true);
+    window.addEventListener('keyup', onSpace, true);
+    return () => {
+      window.removeEventListener('keydown', onSpace, true);
+      window.removeEventListener('keyup', onSpace, true);
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName ?? '';
       if (tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
-      // Focusable containers own their Enter/Space; other keys still pass.
-      if ((e.key === ' ' || e.key === 'Enter') &&
+      // Focusable containers own their Enter; other keys still pass.
+      if (e.key === 'Enter' &&
           el?.closest?.('.q-row, .src-hit, [data-lyric], [role="button"], [role="menu"], button, a')) return;
       // Focused scrollable regions own their scrolling keys only.
       if ((e.key.startsWith('Arrow') || e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Home' || e.key === 'End') &&
@@ -128,11 +148,6 @@ export function App() {
       const s = session.store.getState();
       const skipMs = (e.shiftKey ? 30 : prefs.getState().skipSeconds) * 1000;
       switch (e.key) {
-        case ' ':
-          if (tag === 'BUTTON') return;
-          e.preventDefault();
-          session.togglePlay();
-          break;
         case 'ArrowRight':
           session.seek(positionNow() + skipMs);
           break;

@@ -24,6 +24,7 @@ export const IpcChannels = {
   routeSignOut: "cadence:routes:sign-out",
   searchProvider: "cadence:search:provider",
   catalogQuery: "cadence:catalog:query",
+  lyricsFind: "cadence:lyrics:find",
   platformGet: "cadence:platform:get",
   platformSet: "cadence:platform:set",
   windowMinimize: "cadence:window:minimize",

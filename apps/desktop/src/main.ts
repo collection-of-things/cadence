@@ -33,6 +33,7 @@ import { LibraryDb } from "./library/library-db.js";
 import { LibraryScanner } from "./library/scanner.js";
 import { LibraryService, chokidarWatcherFactory } from "./library/library-service.js";
 import { registerIpcHandlers } from "./ipc.js";
+import { LyricsService } from "./lyrics/lyrics-service.js";
 import { registerMediaKeys } from "./media-keys.js";
 import { wireQuitGuard } from "./quit-guard.js";
 import { RemoteDevices } from "./remote/remote-devices.js";
@@ -183,6 +184,15 @@ async function main(): Promise<void> {
     app.quit();
     return;
   }
+  // A page's "leave this page?" handler (music.apple.com sets one while it
+  // plays) silently cancels the window close, and with it the whole quit.
+  // Nothing in Cadence is a form to lose, so pages always unload.
+  app.on("web-contents-created", (_e, contents) => {
+    contents.on("will-prevent-unload", (event) => {
+      console.error(`[cadence] ignored a page's unload prompt: ${contents.getURL().split("?")[0]}`);
+      event.preventDefault();
+    });
+  });
   app.on("second-instance", () => {
     const win = BrowserWindow.getAllWindows()[0];
     if (win !== undefined) {
@@ -371,7 +381,29 @@ async function main(): Promise<void> {
   });
   void remote.startIfEnabled();
 
+  const lyrics = new LyricsService({
+    fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+    userAgent: `Cadence/${app.getVersion()}`,
+    // Apple Music is the only route with lyrics of its own.
+    providerLyrics: async (route, catalogId) => {
+      if (!route.startsWith("apple")) return undefined;
+      const adapter = registry.get(route);
+      if (adapter?.catalog === undefined) return undefined;
+      try {
+        const page = await adapter.catalog({ kind: "lyrics", songId: catalogId });
+        if (!page.lyrics) return undefined;
+        return { text: page.lyrics, ...(page.lyricsLines ? { lines: page.lyricsLines } : {}) };
+      } catch (e) {
+        // Apple answers 404 for a song without lyrics: that is "none", not a failure.
+        if (/\b404\b|not found/i.test(e instanceof Error ? e.message : String(e))) return undefined;
+        throw e;
+      }
+    },
+    log: (line) => console.error(`[cadence-lyrics] ${line}`),
+  });
+
   const unbindEvents = registerIpcHandlers({
+    lyrics,
     mainWindow: () =>
       BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("cadence-app")) ??
       BrowserWindow.getAllWindows()[0] ??

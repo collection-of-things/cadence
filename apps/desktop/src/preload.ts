@@ -4,6 +4,7 @@ import type {
   CatalogRequest,
   CoordinatorEvent,
   LibraryQuery,
+  LyricsRequest,
   PlatformId,
   PlaybackCommand,
   RemoteStatus,
@@ -74,6 +75,10 @@ const api: CadenceApi = {
   catalog: {
     query: (route: RouteId, request: CatalogRequest) =>
       invoke(C.catalogQuery, { route, request }),
+  },
+
+  lyrics: {
+    find: (request: LyricsRequest) => invoke(C.lyricsFind, request),
   },
 
   search: {
