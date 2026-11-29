@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Shots } from './Shots';
+import { getLenis, SMOOTH_LERP } from './smooth';
 
 const APP_W = 1280;
 const APP_H = 800;
@@ -44,9 +45,15 @@ export function HeroApp() {
     doc.addEventListener(
       'wheel',
       (e) => {
-        if (engagedRef.current) return;
+        if (engagedRef.current || e.ctrlKey) return;
         e.preventDefault();
-        window.scrollBy({ top: e.deltaY * (e.deltaMode === 1 ? 16 : 1), behavior: 'instant' });
+        const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1);
+        const lenis = getLenis();
+        // The same call Lenis's own wheel handler makes (scrollTo of
+        // targetScroll + delta, non-programmatic): successive events pile
+        // onto the one target and glide with the page's lerp.
+        if (lenis) lenis.scrollTo(lenis.targetScroll + delta, { programmatic: false, lerp: SMOOTH_LERP });
+        else window.scrollBy({ top: delta, behavior: 'instant' });
       },
       { passive: false },
     );

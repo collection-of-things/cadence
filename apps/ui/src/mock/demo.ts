@@ -1,8 +1,9 @@
 /**
  * Demo catalogue for the landing page's interactive hero (`?cadence_mock=demo`):
  * real albums and track lists, split into a local FLAC library and an Apple
- * Music catalogue. Covers stay generated. Lyrics are stand-in lines that
- * describe the feature, because real lyrics are licensed.
+ * Music catalogue. Covers are the real album art, downloaded once from the
+ * iTunes Search API into `apps/web/public/demo-art/<key>.jpg`. Lyrics are
+ * stand-in lines that describe the feature, because real lyrics are licensed.
  */
 export interface DemoAlbum {
   key: string;
@@ -10,7 +11,6 @@ export interface DemoAlbum {
   artist: string;
   year: number;
   genre: string[];
-  art: 'orbs' | 'sun' | 'figure' | 'grid' | 'type' | 'stripes' | 'halftone';
   /** [title, duration as "m:ss"] in album order. */
   tracks: [string, string][];
 }
@@ -21,8 +21,7 @@ export const DEMO_LOCAL: DemoAlbum[] = [
     title: 'Rumours',
     artist: 'Fleetwood Mac',
     year: 1977,
-    genre: ['Rock'],
-    art: 'sun',
+    genre: ['Rock'],
     tracks: [
       ['Second Hand News', '2:43'],
       ['Dreams', '4:14'],
@@ -42,8 +41,7 @@ export const DEMO_LOCAL: DemoAlbum[] = [
     title: 'In Rainbows',
     artist: 'Radiohead',
     year: 2007,
-    genre: ['Alternative'],
-    art: 'halftone',
+    genre: ['Alternative'],
     tracks: [
       ['15 Step', '3:57'],
       ['Bodysnatchers', '4:02'],
@@ -62,8 +60,7 @@ export const DEMO_LOCAL: DemoAlbum[] = [
     title: 'Random Access Memories',
     artist: 'Daft Punk',
     year: 2013,
-    genre: ['Electronic'],
-    art: 'grid',
+    genre: ['Electronic'],
     tracks: [
       ['Give Life Back to Music', '4:34'],
       ['The Game of Love', '5:21'],
@@ -85,8 +82,7 @@ export const DEMO_LOCAL: DemoAlbum[] = [
     title: 'Currents',
     artist: 'Tame Impala',
     year: 2015,
-    genre: ['Psychedelic', 'Pop'],
-    art: 'orbs',
+    genre: ['Psychedelic', 'Pop'],
     tracks: [
       ['Let It Happen', '7:47'],
       ['Nangs', '1:47'],
@@ -108,8 +104,7 @@ export const DEMO_LOCAL: DemoAlbum[] = [
     title: 'Blonde',
     artist: 'Frank Ocean',
     year: 2016,
-    genre: ['R&B'],
-    art: 'figure',
+    genre: ['R&B'],
     tracks: [
       ['Nikes', '5:14'],
       ['Ivy', '4:09'],
@@ -138,8 +133,7 @@ export const DEMO_APPLE: DemoAlbum[] = [
     title: 'Hit Me Hard and Soft',
     artist: 'Billie Eilish',
     year: 2024,
-    genre: ['Pop'],
-    art: 'type',
+    genre: ['Pop'],
     tracks: [
       ['Skinny', '3:39'],
       ['Lunch', '3:00'],
@@ -158,8 +152,7 @@ export const DEMO_APPLE: DemoAlbum[] = [
     title: 'After Hours',
     artist: 'The Weeknd',
     year: 2020,
-    genre: ['R&B', 'Pop'],
-    art: 'stripes',
+    genre: ['R&B', 'Pop'],
     tracks: [
       ['Alone Again', '4:10'],
       ['Too Late', '3:59'],
@@ -182,8 +175,7 @@ export const DEMO_APPLE: DemoAlbum[] = [
     title: 'good kid, m.A.A.d city',
     artist: 'Kendrick Lamar',
     year: 2012,
-    genre: ['Hip-Hop'],
-    art: 'halftone',
+    genre: ['Hip-Hop'],
     tracks: [
       ["Sherane a.k.a Master Splinter's Daughter", '4:33'],
       ["Bitch, Don't Kill My Vibe", '5:10'],
@@ -204,8 +196,7 @@ export const DEMO_APPLE: DemoAlbum[] = [
     title: 'Melodrama',
     artist: 'Lorde',
     year: 2017,
-    genre: ['Pop'],
-    art: 'figure',
+    genre: ['Pop'],
     tracks: [
       ['Green Light', '3:54'],
       ['Sober', '3:17'],

@@ -18,7 +18,7 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: var(--nav-h); }
+html { scroll-padding-top: var(--nav-h); }
 body {
   margin: 0;
   background: var(--bg);

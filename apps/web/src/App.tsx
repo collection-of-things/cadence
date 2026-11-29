@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { Shots, type ShotId } from './Shots';
 import { HeroApp } from './Demo';
 import { bindClickSounds, setSound, useSound } from './sound';
+import { startSmoothScroll } from './smooth';
 import { Shader } from './Shader';
 import { useScrollProgress } from './scroll';
 
@@ -473,6 +474,7 @@ function Close() {
 
 export function App() {
   useEffect(bindClickSounds, []);
+  useEffect(startSmoothScroll, []);
   useEffect(() => {
     const els = document.querySelectorAll('[data-rise]');
     const io = new IntersectionObserver(

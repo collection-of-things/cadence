@@ -243,8 +243,9 @@ export function makeLibrary(worstCase = false): { tracks: TrackRef[]; albums: Li
 /**
  * The landing-page demo library (`?cadence_mock=demo`): real albums and
  * tracklists from `demo.ts`, split into a local FLAC side and an Apple
- * Music catalog side. Covers are generated, with different seeds per side
- * so the same art style doesn't repeat across them.
+ * Music catalog side. Covers are the real album art in `demo-art/` (only
+ * bundled into the landing page's demo page); other mock modes keep the
+ * generated SVG covers.
  */
 export function makeDemoLibrary(): {
   local: { tracks: TrackRef[]; albums: LibraryAlbum[] };
@@ -255,7 +256,7 @@ export function makeDemoLibrary(): {
     const albums: LibraryAlbum[] = [];
     specs.forEach((spec, ai) => {
       const rng = mulberry32(seedOffset + ai * 7919 + 13);
-      const artwork = { url: svgArtwork(seedOffset + ai * 131 + 7, spec.art, spec.title), width: 600, height: 600 };
+      const artwork = { url: `${import.meta.env.BASE_URL}demo-art/${spec.key}.jpg`, width: 600, height: 600 };
       spec.tracks.forEach(([title, length], i) => {
         const durationMs = demoDuration(length);
         const source: TrackRef['source'] =
