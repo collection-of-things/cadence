@@ -185,14 +185,16 @@ function Sources() {
   const route = ROUTES[active]!;
   return (
     <section className="section" id="sources" aria-labelledby="sources-h">
-      <div className="wrap split">
-        <div className="split-copy" data-rise>
+      <div className="wrap">
+        <div className="head" data-rise>
           <h2 id="sources-h">Four sources, each with an honest report.</h2>
           <p className="sub">
             Streaming services do not all hand over the same audio. Cadence shows what each route can do on your machine and marks what it
             has not proven.
           </p>
-          <div className="tabs" role="tablist" aria-label="Sources">
+        </div>
+        <div className="split">
+          <div className="tabs" role="tablist" aria-label="Sources" data-rise>
             {ROUTES.map((r, i) => (
               <button
                 key={r.id}
@@ -221,21 +223,21 @@ function Sources() {
               </button>
             ))}
           </div>
-        </div>
-        <div className="panel frame report" data-rise id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
-          <div className="report-head">
-            <i aria-hidden="true" />
-            <b>{route.name}</b>
-            <span className="state">Ready</span>
+          <div className="panel frame report" data-rise id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
+            <div className="report-head">
+              <i aria-hidden="true" />
+              <b>{route.name}</b>
+              <span className="state">Ready</span>
+            </div>
+            <dl key={route.id}>
+              {route.rows.map(([k, v, tone], i) => (
+                <div key={k} style={{ '--i': i } as CSSProperties}>
+                  <dt>{k}</dt>
+                  <dd data-tone={tone}>{v}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
-          <dl key={route.id}>
-            {route.rows.map(([k, v, tone], i) => (
-              <div key={k} style={{ '--i': i } as CSSProperties}>
-                <dt>{k}</dt>
-                <dd data-tone={tone}>{v}</dd>
-              </div>
-            ))}
-          </dl>
         </div>
       </div>
     </section>
@@ -254,7 +256,7 @@ const BARS = Array.from({ length: 28 }, (_, i) => i);
 
 function Engine() {
   const [ref, p] = useScrollProgress<HTMLElement>('pin', 200);
-  const lit = Math.min(STAGES.length, 1 + Math.floor(p * 4.2));
+  const lit = Math.min(STAGES.length, 1 + Math.floor(p * STAGES.length));
   return (
     <section className="engine" id="engine" ref={ref} aria-labelledby="engine-h">
       <div className="engine-pin">
@@ -410,10 +412,10 @@ function Phone() {
           <div className="panel frame device-mac">
             <small>Computer</small>
             <div className="device-row">
-              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
+              <img className="cover" src="./demo-art/rumours.jpg" alt="" width={440} height={440} loading="lazy" />
               <span>
-                <b>Pale Machines II</b>
-                <i>Aurora Fields</i>
+                <b>Dreams</b>
+                <i>Fleetwood Mac</i>
               </span>
               <span className="live">
                 <span className="eq" aria-hidden="true">
@@ -431,9 +433,9 @@ function Phone() {
           <div className="device-phone">
             <div className="phone-screen">
               <small>{onPhone ? 'Playing on this phone' : 'Playing on the computer'}</small>
-              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
-              <b>Pale Machines II</b>
-              <i>Midnight Cartography · Aurora Fields</i>
+              <img className="cover" src="./demo-art/rumours.jpg" alt="" width={440} height={440} loading="lazy" />
+              <b>Dreams</b>
+              <i>Rumours · Fleetwood Mac</i>
               <span className="phone-rail">
                 <span />
               </span>
