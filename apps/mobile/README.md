@@ -14,7 +14,7 @@ play on the computer stops the phone.
 
 ## Try it
 
-1. On the computer: `pnpm dev`, then Settings › Phone › turn on **Phone
+1. On the computer: `bun run dev`, then Settings › Phone › turn on **Phone
    sync** › **Pair a phone**. On Windows, allow Cadence through the firewall
    on private networks when asked.
 2. Here: `npm install`, then `npx expo start`, and open the project in
@@ -58,7 +58,7 @@ The wire protocol lives in `packages/protocol/src/remote.ts`. This app
 imports its types only, so Metro never bundles code from outside this
 folder.
 
-This folder isn't part of the pnpm workspace. It installs with npm because
+This folder isn't part of the bun workspace. It installs with npm because
 React Native and Electron don't share an install layout well.
 
 ```bash

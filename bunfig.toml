@@ -1,0 +1,5 @@
+[install]
+# Electron, electron-builder and better-sqlite3 expect a flat, npm-style
+# node_modules. Bun's default isolated layout puts packages behind symlinks
+# in node_modules/.bun, which those tools do not resolve.
+linker = "hoisted"

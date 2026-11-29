@@ -17,7 +17,7 @@ export async function doctor({ flavor = "dev" } = {}) {
   };
 
   // --- tools ---------------------------------------------------------------
-  for (const t of ["node", "pnpm", "cargo", "ffmpeg", "ffprobe", "python3",
+  for (const t of ["node", "bun", "cargo", "ffmpeg", "ffprobe", "python3",
     "Xvfb", "pactl", "pw-dump", "pw-cat", "pw-link"]) {
     ok(`tool:${t}`, have(t), have(t) ?? "missing");
   }
@@ -29,23 +29,23 @@ export async function doctor({ flavor = "dev" } = {}) {
     createRequire(join(REPO, "package.json")).resolve("playwright-core");
     ok("node:playwright-core", true);
   } catch {
-    ok("node:playwright-core", false, "pnpm add -D playwright-core -w");
+    ok("node:playwright-core", false, "bun add -D playwright-core -w");
   }
 
   // --- builds ---------------------------------------------------------------
   ok("build:desktop-main", existsSync(join(REPO, "apps", "desktop", "dist", "main.cjs")),
-    "apps/desktop/dist/main.cjs — run pnpm -r build");
+    "apps/desktop/dist/main.cjs — run bun run build");
   ok("build:desktop-preload", existsSync(join(REPO, "apps", "desktop", "dist", "preload.cjs")),
     "apps/desktop/dist/preload.cjs");
   ok("build:ui", existsSync(join(REPO, "apps", "ui", "dist", "index.html")),
-    "apps/ui/dist/index.html — run pnpm -r build");
+    "apps/ui/dist/index.html — run bun run build");
   ok("build:audio-service", audioBinary() !== null,
     audioBinary() ?? "cargo build");
   ok("build:electron-binary", electronBinary() !== null,
-    electronBinary() ?? "electron dist missing — run node install.js in the electron package");
+    electronBinary() ?? "electron dist missing — run bun run postinstall");
   if (flavor === "packaged") {
     ok("build:packaged", packagedBinary() !== null,
-      packagedBinary() ?? "pnpm --filter @cadence/desktop dist:dir");
+      packagedBinary() ?? "bun run --filter @cadence/desktop dist:dir");
   }
 
   // --- fixtures --------------------------------------------------------------

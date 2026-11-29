@@ -13,12 +13,9 @@ export const FIXTURES = join(REPO, "test", "fixtures", "library");
 export const RUNS_ROOT = join(REPO, "verify-runs");
 
 export function electronBinary() {
-  // pnpm keeps real binaries in the virtual store; the .bin entry is a shim
-  // playwright cannot exec directly.
-  const pnpmDir = join(REPO, "node_modules", ".pnpm");
-  const hit = readdirSync(pnpmDir).find((d) => /^electron@/.test(d));
-  if (!hit) return null;
-  const bin = join(pnpmDir, hit, "node_modules", "electron", "dist", "electron");
+  // bun hoists dependencies to the top-level node_modules; the .bin entry is a
+  // shim playwright cannot exec directly.
+  const bin = join(REPO, "node_modules", "electron", "dist", "electron");
   return existsSync(bin) ? bin : null;
 }
 

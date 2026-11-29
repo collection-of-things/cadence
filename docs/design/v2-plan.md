@@ -407,7 +407,7 @@ visual acceptance only; they do not establish real playback or provider behavior
 
 This planning pass does not claim rendered verification. Implementation must produce proof using the existing headless Electron capture path. Any app development server must run through `portless`, per the workspace instruction. Do not copy the raw Vite-server launch from the existing screenshot script; update the wrapper to accept the Portless URL, pass it through to `capture.cjs`, and forward width/height arguments. A built static UI may also be loaded through an appropriate file/custom-scheme capture path with relative assets; keep mock opt-in explicit.
 
-Run `pnpm --filter @cadence/ui typecheck`, `pnpm --filter @cadence/ui test`, and `pnpm --filter @cadence/ui build` after implementation. Add meaningful unit coverage for LRC timing/offsets/backward seeks, palette failure/monochrome art, dBFS normalization and stale generations, collection persistence and duplicate playlist occurrences. Preserve the existing queue/store tests. Do not write tests that merely assert token strings or copy stylesheet values.
+Run `bun run --filter @cadence/ui typecheck`, `bun run --filter @cadence/ui test`, and `bun run --filter @cadence/ui build` after implementation. Add meaningful unit coverage for LRC timing/offsets/backward seeks, palette failure/monochrome art, dBFS normalization and stale generations, collection persistence and duplicate playlist occurrences. Preserve the existing queue/store tests. Do not write tests that merely assert token strings or copy stylesheet values.
 
 | Capture group | Required evidence |
 | --- | --- |

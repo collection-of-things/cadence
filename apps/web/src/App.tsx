@@ -462,10 +462,10 @@ function Close() {
           <code>
             <span>git clone {REPO}</span>
             <span>cd cadence</span>
-            <span>pnpm install</span>
-            <span>pnpm build</span>
+            <span>bun install</span>
+            <span>bun run build</span>
             <span>cargo build</span>
-            <span>pnpm dev</span>
+            <span>bun run dev</span>
           </code>
         </pre>
       </div>

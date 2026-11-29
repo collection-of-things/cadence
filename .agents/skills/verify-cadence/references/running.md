@@ -9,20 +9,20 @@ Inspect existing outputs first; build the changes you intend to test. The helper
 uses built files, so a passing run against stale outputs does not verify edits.
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm -r build
+bun install --frozen-lockfile
+bun run build
 cargo build --manifest-path services/audio/Cargo.toml
 "$VERIFY" doctor
 ```
 
-The dev flavor resolves Electron from `node_modules/.pnpm/electron@*/.../dist/electron`,
+The dev flavor resolves Electron from `node_modules/electron/dist/electron`,
 loads `apps/desktop/dist/main.cjs` and `apps/ui/dist/index.html`, and pins the
 repo audio binary from `target/debug`, falling back to `target/release`.
-It does not launch Vite. If Electron's distribution is missing, run `install.js`
-in the resolved Electron package directory. Keep the version in the lockfile;
+It does not launch Vite. If Electron's distribution is missing, run
+`bun run postinstall`. Keep the version in the lockfile;
 copying a binary from another checkout can change the runtime under test.
 
-System prerequisites include Node/pnpm, Cargo, ffmpeg/ffprobe, Python with numpy,
+System prerequisites include Node/Bun, Cargo, ffmpeg/ffprobe, Python with numpy,
 Xvfb, PipeWire, WirePlumber, pw-dump, pw-cat, pw-link, pactl, and the pipewire-alsa
 plugin. PipeWire needs its PulseAudio protocol module for Chromium media.
 Doctor checks tool/build existence and private tap startup on both sockets. It does not
@@ -37,7 +37,7 @@ The generated fixtures under `test/fixtures/generated/` belong to the separate
 Rust probe, not these Electron flows.
 
 For packaged checks, build packaging assets with
-`pnpm --filter @cadence/desktop dist:dir`, then pass `--flavor packaged` to doctor
+`bun run --filter @cadence/desktop dist:dir`, then pass `--flavor packaged` to doctor
 and run. The expected executable is `apps/desktop/release/linux-unpacked/cadence`.
 The helper still requires and pins the repo audio binary, so this is not proof
 that a distributed package contains a working bundled audio service.

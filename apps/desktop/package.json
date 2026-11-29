@@ -8,11 +8,11 @@
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dev": "pnpm build && node scripts/launch.mjs",
+    "dev": "bun run build && node scripts/launch.mjs",
     "start": "node scripts/launch.mjs",
     "electron:ecs": "echo \"ECS is the default electron dependency on this branch\"",
-    "dist": "pnpm build && bash ../../scripts/package-assets.sh && electron-builder --config electron-builder.yml",
-    "dist:dir": "pnpm build && bash ../../scripts/package-assets.sh && electron-builder --dir --config electron-builder.yml",
+    "dist": "bun run build && bash ../../scripts/package-assets.sh && electron-builder --config electron-builder.yml",
+    "dist:dir": "bun run build && bash ../../scripts/package-assets.sh && electron-builder --dir --config electron-builder.yml",
     "package:assets": "bash ../../scripts/package-assets.sh"
   },
   "dependencies": {

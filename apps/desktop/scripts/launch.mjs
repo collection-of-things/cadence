@@ -26,7 +26,7 @@ function electronBinary() {
   const binary = join(bundle, "Contents", "MacOS", "Electron");
   const stampFile = join(cache, "source");
   try {
-    // `pnpm vmp:sign` rewrites only the framework's .sig, so it is part of
+    // `bun run vmp:sign` rewrites only the framework's .sig, so it is part of
     // the stamp: signing Electron after a clone exists refreshes the clone.
     const vmpSig = join(source, "Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Electron Framework.sig");
     const sigStamp = existsSync(vmpSig) ? statSync(vmpSig).mtimeMs : "none";

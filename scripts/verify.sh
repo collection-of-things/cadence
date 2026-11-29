@@ -7,10 +7,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 step() { echo; echo "=== $* ==="; }
-step "pnpm install (frozen)" && timeout 300 pnpm install --prefer-offline --frozen-lockfile || fail=1
-step "typecheck" && timeout 300 pnpm -r typecheck || fail=1
-step "build" && timeout 300 pnpm -r build || fail=1
-step "unit tests" && timeout 300 pnpm -r test || fail=1
+step "bun install (frozen)" && timeout 300 bun install --frozen-lockfile || fail=1
+step "typecheck" && timeout 300 bun run --filter '*' typecheck || fail=1
+step "build" && timeout 300 bun run --filter '*' build || fail=1
+step "unit tests" && timeout 300 bun run --filter '*' test || fail=1
 step "tla+ specs (model check + mutants)" && {
   timeout 600 node apps/desktop/scripts/check-specs.mjs &&
   timeout 900 node apps/desktop/scripts/check-specs.mjs --mutants

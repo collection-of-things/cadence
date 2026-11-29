@@ -4,16 +4,29 @@
   "version": "0.1.0",
   "description": "Cadence \u2014 an open-source desktop music player. Electron + React + Rust audio.",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/desktop",
+    "apps/ui",
+    "apps/web"
+  ],
   "scripts": {
-    "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
-    "dev": "node scripts/build-audio.mjs && pnpm --filter @cadence/ui build && pnpm --filter @cadence/desktop dev",
+    "build": "bun run --filter '*' build",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun run --filter '*' test",
+    "postinstall": "node scripts/ensure-electron.mjs",
+    "dev": "node scripts/build-audio.mjs && bun run --filter @cadence/ui build && bun run --filter @cadence/desktop dev",
     "verify": "bash scripts/verify.sh",
     "build:audio": "node scripts/build-audio.mjs",
     "vmp:sign": "node scripts/vmp-sign.mjs"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "bun@1.4.5",
+  "trustedDependencies": [
+    "better-sqlite3",
+    "electron",
+    "electron-winstaller",
+    "esbuild"
+  ],
   "devDependencies": {
     "playwright-core": "1.65.1"
   }

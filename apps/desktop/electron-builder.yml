@@ -3,7 +3,7 @@
 # Tonight this is config + hooks only: producing a signed ECS artifact
 # requires Castlabs EVS signing (no accounts tonight). The `dist` script and
 # the hooks below make signing slot in without restructuring:
-#   1. `pnpm electron:ecs` swaps stock Electron for the Castlabs build.
+#   1. `bun run electron:ecs` swaps stock Electron for the Castlabs build.
 #   2. `EVS_SIGNING_ACCOUNT`/`EVS_SIGNING_PASSWORD`/`EVS_API_URL` env vars drive
 #      Castlabs' electron-packager EVS integration in the package step.
 #   3. macOS/Windows codesigning env vars (CSC_LINK, CSC_KEY_PASSWORD,
@@ -70,6 +70,6 @@ nsis:
   allowToChangeInstallationDirectory: true
 
 # EVS signing hook (Castlabs): when producing Widevine-enabled builds, run
-# `pnpm electron:ecs` first and set EVS_SIGNING_ACCOUNT/EVS_SIGNING_PASSWORD.
+# `bun run electron:ecs` first and set EVS_SIGNING_ACCOUNT/EVS_SIGNING_PASSWORD.
 # electron-packager-based EVS signing wraps the downloaded CDM — see
 # https://github.com/castlabs/electron-releases/wiki/EVS

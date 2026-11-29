@@ -5,7 +5,7 @@ Status: complete for the v1 vertical slice.
 
 ## What was built
 
-A pnpm monorepo implementing the v3 council design — custom React/TypeScript
+A bun monorepo implementing the v3 council design — custom React/TypeScript
 interface in an Electron shell, backed by a Rust audio service, with
 replaceable provider adapters and one shared PCM graph.
 
@@ -52,17 +52,17 @@ replaceable provider adapters and one shared PCM graph.
 
 ```bash
 cd ~/dev/work/music-player
-pnpm install
+bun install
 cargo build --manifest-path services/audio/Cargo.toml   # cadence-audio
-pnpm -r build
-pnpm --filter @cadence/desktop start                    # Electron app
-# or UI-only dev: pnpm --filter @cadence/ui dev           (mock API)
+bun run build
+bun run --filter @cadence/desktop start                 # Electron app
+# or UI-only dev: bun run --filter @cadence/ui dev        (mock API)
 ```
 
-Packaged artifact: `pnpm --filter @cadence/desktop dist` — stages the UI +
+Packaged artifact: `bun run --filter @cadence/desktop dist` — stages the UI +
 `cadence-audio` + ffmpeg/ffprobe via `scripts/package-assets.sh`, then runs
 electron-builder. `dist:dir` produces an unpacked layout (verified on disk).
-Castlabs ECS: `pnpm electron:ecs` in apps/desktop before `dist`, with EVS
+Castlabs ECS: `bun run electron:ecs` in apps/desktop before `dist`, with EVS
 signing env vars (documented in `electron-builder.yml`).
 
 ## Verified (all run on this box)

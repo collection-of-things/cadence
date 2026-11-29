@@ -82,9 +82,9 @@ use the isolated helper for current checks. Any development server must use
 ## Run it
 
 ```bash
-cd ~/dev/work/music-player && pnpm install
-cargo build --manifest-path services/audio/Cargo.toml && pnpm -r build
-pnpm --filter @cadence/desktop start          # real app
-pnpm --filter @cadence/ui build
+cd ~/dev/work/music-player && bun install
+cargo build --manifest-path services/audio/Cargo.toml && bun run build
+bun run --filter @cadence/desktop start       # real app
+bun run --filter @cadence/ui build
 .agents/skills/verify-cadence/helpers/cadence-verify run navigate # isolated real UI
 ```

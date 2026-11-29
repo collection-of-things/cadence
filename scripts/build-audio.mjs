@@ -1,5 +1,5 @@
 // Build the Rust audio service (target/<profile>/cadence-audio) so the
-// desktop app can play local files. Run by `pnpm dev`; cargo makes repeat
+// desktop app can play local files. Run by `bun run dev`; cargo makes repeat
 // runs a fast no-op.
 //   node scripts/build-audio.mjs [--release]
 //

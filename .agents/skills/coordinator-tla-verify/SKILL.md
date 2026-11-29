@@ -22,7 +22,7 @@ node apps/desktop/scripts/check-specs.mjs --mutants
 Run these from the repository root to replay checker findings and random traces:
 
 ```sh
-pnpm --filter @cadence/desktop exec vitest run test/coordinator-verify.test.ts test/coordinator-model.test.ts
+cd apps/desktop && bunx vitest run test/coordinator-verify.test.ts test/coordinator-model.test.ts
 ```
 
 For real playback, audio routing and restart evidence after implementation

@@ -25,11 +25,11 @@ SQLite/FTS5 library, and the `window.cadence` IPC bridge.
 ## Commands
 
 ```bash
-pnpm install
-pnpm typecheck   # tsc --noEmit (strict)
-pnpm build       # tsup -> dist/main.cjs + dist/preload.cjs
-pnpm test        # vitest (no Electron, no display needed)
-pnpm dev         # build + launch Electron (needs a display)
+bun install
+bun run typecheck   # tsc --noEmit (strict)
+bun run build       # tsup -> dist/main.cjs + dist/preload.cjs
+bun run test        # vitest (no Electron, no display needed)
+bun run dev         # build + launch Electron (needs a display)
 ```
 
 Fixtures for the library tests are generated from the worktree root with
@@ -50,15 +50,15 @@ built files with a private profile, display and audio core. Use that helper whil
 the user's instance may be running. Authenticated checks require a closed test
 profile; leave an active source alone.
 
-Always use `portless` for a development server. The root `pnpm dev` builds the UI
+Always use `portless` for a development server. The root `bun run dev` builds the UI
 and launches desktop Electron; it does not start a UI server. The verification
 helper also needs no server.
 
 ## Native module rebuilds
 
-`better-sqlite3` compiles for Node during `pnpm install`, which is what
+`better-sqlite3` compiles for Node during `bun install`, which is what
 vitest uses. For the packaged Electron app the ABI differs — add
-`@electron/rebuild` and run `pnpm dlx @electron/rebuild -f -w better-sqlite3`
+`@electron/rebuild` and run `bunx @electron/rebuild -f -w better-sqlite3`
 for the intended Electron runtime. A rebuild can change which runtime the module
 works with; inspect ABI errors and rerun the affected tests. The helper doctor
 checks existence, not native-module compatibility.
