@@ -5,5 +5,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   // portless injects PORT; fall back to Vite's usual port when run directly.
-  server: { port: Number(process.env.PORT) || 5173, strictPort: true },
+  // Bind IPv4 loopback: Node resolves localhost to ::1 first, which leaves the
+  // server unreachable for browsers that try 127.0.0.1.
+  server: { host: '127.0.0.1', port: Number(process.env.PORT) || 5173, strictPort: true },
 });

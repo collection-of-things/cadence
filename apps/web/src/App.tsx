@@ -1,7 +1,9 @@
 import { volumeLevelToGain } from '@cadence/protocol';
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { Shots, type ShotId } from './Shots';
+import { HeroApp } from './Demo';
 import { bindClickSounds, setSound, useSound } from './sound';
+import { startSmoothScroll } from './smooth';
 import { Shader } from './Shader';
 import { useScrollProgress } from './scroll';
 
@@ -32,7 +34,6 @@ function Nav() {
           <a href="#player">Player</a>
           <a href="#sources">Sources</a>
           <a href="#engine">Engine</a>
-          <a href="#phone">Phone</a>
         </nav>
         <button
           type="button"
@@ -63,14 +64,9 @@ function Hero() {
       <div className="hero-box">
         <Shader />
         <div className="hero-copy">
-          <p className="pill">Open source · macOS, Windows and Linux</p>
           <h1>
             The open-source music player <em>for files and streams.</em>
           </h1>
-          <p className="lede">
-            Cadence plays FLAC, WAV, MP3 and ALAC from your disk through its own Rust audio engine, and queues Apple Music, YouTube Music and
-            Spotify beside them.
-          </p>
           <div className="actions">
             <a className="btn btn-light" href={REPO}>
               Get the source
@@ -81,7 +77,7 @@ function Hero() {
           </div>
         </div>
         <div className="hero-window">
-          <Shots active="home" only={['home']} />
+          <HeroApp />
         </div>
       </div>
     </section>
@@ -188,13 +184,15 @@ function Sources() {
   const route = ROUTES[active]!;
   return (
     <section className="section" id="sources" aria-labelledby="sources-h">
-      <div className="wrap split">
-        <div className="split-copy" data-rise>
+      <div className="wrap">
+        <div className="head" data-rise>
           <h2 id="sources-h">Four sources, each with an honest report.</h2>
           <p className="sub">
             Streaming services do not all hand over the same audio. Cadence shows what each route can do on your machine and marks what it
             has not proven.
           </p>
+        </div>
+        <div className="panel frame report" data-rise>
           <div className="tabs" role="tablist" aria-label="Sources">
             {ROUTES.map((r, i) => (
               <button
@@ -224,14 +222,7 @@ function Sources() {
               </button>
             ))}
           </div>
-        </div>
-        <div className="panel frame report" data-rise id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
-          <div className="report-head">
-            <i aria-hidden="true" />
-            <b>{route.name}</b>
-            <span className="state">Ready</span>
-          </div>
-          <dl key={route.id}>
+          <dl key={route.id} id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
             {route.rows.map(([k, v, tone], i) => (
               <div key={k} style={{ '--i': i } as CSSProperties}>
                 <dt>{k}</dt>
@@ -256,33 +247,35 @@ const STAGES = [
 const BARS = Array.from({ length: 28 }, (_, i) => i);
 
 function Engine() {
-  const [ref, p] = useScrollProgress<HTMLElement>('pass', 100);
-  const lit = Math.min(STAGES.length, Math.floor(p * 1.25 * (STAGES.length + 1)));
+  const [ref, p] = useScrollProgress<HTMLElement>('pin', 200);
+  const lit = Math.min(STAGES.length, 1 + Math.floor(p * STAGES.length));
   return (
-    <section className="section" id="engine" ref={ref} aria-labelledby="engine-h">
-      <div className="wrap">
-        <div className="head" data-rise>
-          <h2 id="engine-h">A Rust audio engine under the window.</h2>
-          <p className="sub">
-            Local playback does not run in the browser layer. A separate Rust service decodes with FFmpeg into one PCM graph and writes to
-            the device through CPAL.
-          </p>
-        </div>
-        <div className="panel frame pipe" data-rise data-lit={lit}>
-          <ol className="pipe-row">
-            {STAGES.map(([name, note], i) => (
-              <li key={name} className={i < lit ? 'is-lit' : ''}>
-                <b>{name}</b>
-                <span>{note}</span>
-              </li>
-            ))}
-          </ol>
-          <div className="spectrum" aria-hidden="true">
-            {BARS.map((i) => {
-              const live = lit >= 4 ? 1 : 0.08;
-              const h = 0.12 + live * (0.5 + 0.5 * Math.sin(i * 0.9 + p * 26)) * (0.35 + 0.65 * Math.exp(-i / 14));
-              return <i key={i} style={{ transform: `scaleY(${h.toFixed(3)})` }} />;
-            })}
+    <section className="engine" id="engine" ref={ref} aria-labelledby="engine-h">
+      <div className="engine-pin">
+        <div className="wrap">
+          <div className="head" data-rise>
+            <h2 id="engine-h">A Rust audio engine under the window.</h2>
+            <p className="sub">
+              Local playback does not run in the browser layer. A separate Rust service decodes with FFmpeg into one PCM graph and writes to
+              the device through CPAL.
+            </p>
+          </div>
+          <div className="panel frame pipe" data-rise data-lit={lit}>
+            <ol className="pipe-row">
+              {STAGES.map(([name, note], i) => (
+                <li key={name} className={i < lit ? 'is-lit' : ''}>
+                  <b>{name}</b>
+                  <span>{note}</span>
+                </li>
+              ))}
+            </ol>
+            <div className="spectrum" aria-hidden="true">
+              {BARS.map((i) => {
+                const live = lit >= 3 ? 1 : 0.14;
+                const h = 0.18 + live * (0.5 + 0.5 * Math.sin(i * 0.9 + p * 26)) * (0.35 + 0.65 * Math.exp(-i / 14));
+                return <i key={i} style={{ transform: `scaleY(${h.toFixed(3)})` }} />;
+              })}
+            </div>
           </div>
         </div>
       </div>
@@ -393,60 +386,6 @@ const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'Arro
   );
 }
 
-function Phone() {
-  const [ref, p] = useScrollProgress<HTMLElement>('pass', 100);
-  const onPhone = p > 0.72;
-  return (
-    <section className="section" id="phone" ref={ref} aria-labelledby="phone-h">
-      <div className="wrap split">
-        <div className="split-copy" data-rise>
-          <h2 id="phone-h">A phone app that takes over playback.</h2>
-          <p className="sub">
-            Pair a phone over Wi-Fi with a QR code or a six-digit code. It shows what the computer is playing, controls it, and can carry
-            your local files on from the same queue.
-          </p>
-          <p className="sub">Only one device plays at a time. When the phone starts, the computer pauses.</p>
-        </div>
-        <div className="handoff" data-rise data-on={onPhone ? 'phone' : 'computer'}>
-          <div className="panel frame device-mac">
-            <small>Computer</small>
-            <div className="device-row">
-              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
-              <span>
-                <b>Pale Machines II</b>
-                <i>Aurora Fields</i>
-              </span>
-              <span className="live">
-                <span className="eq" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                {onPhone ? 'Paused' : 'Playing'}
-              </span>
-            </div>
-          </div>
-          <div className="link" aria-hidden="true">
-            <i />
-          </div>
-          <div className="device-phone">
-            <div className="phone-screen">
-              <small>{onPhone ? 'Playing on this phone' : 'Playing on the computer'}</small>
-              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
-              <b>Pale Machines II</b>
-              <i>Midnight Cartography · Aurora Fields</i>
-              <span className="phone-rail">
-                <span />
-              </span>
-              <span className="phone-btn">{onPhone ? 'Send back to computer' : 'Play on this phone'}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function Close() {
   return (
     <section className="section close" aria-labelledby="close-h">
@@ -475,6 +414,7 @@ function Close() {
 
 export function App() {
   useEffect(bindClickSounds, []);
+  useEffect(startSmoothScroll, []);
   useEffect(() => {
     const els = document.querySelectorAll('[data-rise]');
     const io = new IntersectionObserver(
@@ -502,7 +442,6 @@ export function App() {
         <Sources />
         <Engine />
         <Volume />
-        <Phone />
         <Close />
       </main>
       <footer className="footer">

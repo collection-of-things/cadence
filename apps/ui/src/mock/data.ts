@@ -1,4 +1,5 @@
 import type { LibraryAlbum, RouteCapabilities, TrackRef } from '@cadence/protocol';
+import { DEMO_APPLE, DEMO_LOCAL, DEMO_LYRICS, demoDuration, type DemoAlbum } from './demo';
 
 function mulberry32(seed: number) {
   return () => {
@@ -135,12 +136,12 @@ const LYRIC_LINES = [
 ];
 
 /** Demo synced lyrics (LRC), ~5s per line, looped to cover a full track. */
-function demoLrc(durationMs: number): string {
+function demoLrc(durationMs: number, lines: readonly string[] = LYRIC_LINES): string {
   const rows: string[] = [];
   for (let t = 500, i = 0; t < durationMs - 2000; t += 4600 + (i % 3) * 700, i++) {
     const m = Math.floor(t / 60000);
     const s = ((t % 60000) / 1000).toFixed(2).padStart(5, '0');
-    rows.push(`[${String(m).padStart(2, '0')}:${s}]${LYRIC_LINES[i % LYRIC_LINES.length]}`);
+    rows.push(`[${String(m).padStart(2, '0')}:${s}]${lines[i % lines.length]}`);
   }
   return rows.join('\n');
 }
@@ -237,6 +238,67 @@ export function makeLibrary(worstCase = false): { tracks: TrackRef[]; albums: Li
   });
   if (worstCase) applyWorstCase(tracks, albums);
   return { tracks, albums };
+}
+
+/**
+ * The landing-page demo library (`?cadence_mock=demo`): real albums and
+ * tracklists from `demo.ts`, split into a local FLAC side and an Apple
+ * Music catalog side. Covers are the real album art in `demo-art/` (only
+ * bundled into the landing page's demo page); other mock modes keep the
+ * generated SVG covers.
+ */
+export function makeDemoLibrary(): {
+  local: { tracks: TrackRef[]; albums: LibraryAlbum[] };
+  apple: { tracks: TrackRef[]; albums: LibraryAlbum[] };
+} {
+  const build = (specs: DemoAlbum[], route: TrackRef['route'], seedOffset: number) => {
+    const tracks: TrackRef[] = [];
+    const albums: LibraryAlbum[] = [];
+    specs.forEach((spec, ai) => {
+      const rng = mulberry32(seedOffset + ai * 7919 + 13);
+      const artwork = { url: `${import.meta.env.BASE_URL}demo-art/${spec.key}.jpg`, width: 600, height: 600 };
+      spec.tracks.forEach(([title, length], i) => {
+        const durationMs = demoDuration(length);
+        const source: TrackRef['source'] =
+          route === 'local'
+            ? {
+                kind: 'file',
+                path: `/music/${spec.artist}/${spec.title}/${String(i + 1).padStart(2, '0')} ${title}.flac`,
+                format: 'flac',
+              }
+            : { kind: 'provider', providerItemId: `${spec.key}-${i + 1}`, uri: `apple:${spec.key}:${i + 1}` };
+        tracks.push({
+          id: `${route}:${spec.key}-${i + 1}`,
+          route,
+          provider: route === 'local' ? 'local' : 'apple',
+          title,
+          artists: [{ name: spec.artist }],
+          album: spec.title,
+          durationMs,
+          trackNumber: i + 1,
+          discNumber: 1,
+          year: spec.year,
+          genre: spec.genre,
+          artwork,
+          source,
+          ...(route === 'local' ? { replayGainDb: -6.2 + rng() * 3 } : {}),
+          lyrics: demoLrc(durationMs, DEMO_LYRICS),
+          availability: 'available',
+        });
+      });
+      albums.push({
+        id: spec.key,
+        title: spec.title,
+        artist: spec.artist,
+        year: spec.year,
+        artwork,
+        trackCount: spec.tracks.length,
+        genre: spec.genre,
+      });
+    });
+    return { tracks, albums };
+  };
+  return { local: build(DEMO_LOCAL, 'local', 0), apple: build(DEMO_APPLE, 'apple-musickit', 5_000_000) };
 }
 
 export function makeCapabilities(): RouteCapabilities[] {
