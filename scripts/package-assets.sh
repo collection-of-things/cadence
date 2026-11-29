@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== build ui =="
-pnpm --filter @cadence/ui build
+bun run --filter @cadence/ui build
 
 echo "== build cadence-audio =="
 cargo build --release --manifest-path services/audio/Cargo.toml

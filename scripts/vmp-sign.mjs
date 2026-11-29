@@ -1,18 +1,18 @@
 // VMP-sign Cadence's development Electron so DRM streaming providers
 // (Apple Music, Spotify web) get production Widevine licenses on macOS and
 // Windows. Castlabs' prebuilt Electron carries only a DEVELOPMENT VMP
-// signature, which production license servers refuse — Apple Music then
+// signature, which production license servers refuse â€” Apple Music then
 // fails with MEDIA_LICENSE (-42585) even for a signed-in subscriber. Linux
 // has no VMP requirement.
 //
-// Prerequisites (one time, interactive — your own Castlabs EVS account):
+// Prerequisites (one time, interactive â€” your own Castlabs EVS account):
 //   the castlabs-evs client (see the venv note below), then
 //   <python> -m castlabs_evs.account signup     # or: account reauth
 //
-//   pnpm vmp:sign           sign node_modules' Electron in place
-//   pnpm vmp:sign --check   report whether it is signed, change nothing
+//   bun run vmp:sign           sign node_modules' Electron in place
+//   bun run vmp:sign --check   report whether it is signed, change nothing
 //
-// Re-run after anything reinstalls Electron (a fresh `pnpm install`).
+// Re-run after anything reinstalls Electron (a fresh `bun install`).
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,7 +31,7 @@ if (process.platform === "linux") {
   process.exit(0);
 }
 if (!existsSync(dist) || !statSync(dist).isDirectory()) {
-  console.error(`vmp-sign: Electron distribution not found at ${dist}. Run pnpm install first.`);
+  console.error(`vmp-sign: Electron distribution not found at ${dist}. Run bun install first.`);
   process.exit(1);
 }
 
@@ -58,7 +58,7 @@ const result = run(["castlabs_evs.vmp", checkOnly ? "verify-pkg" : "sign-pkg", d
 if (result.status !== 0) {
   console.error(
     checkOnly
-      ? "vmp-sign: this Electron has no production VMP signature — DRM providers will be refused licenses."
+      ? "vmp-sign: this Electron has no production VMP signature â€” DRM providers will be refused licenses."
       : "vmp-sign: signing failed. If EVS asked you to log in, run account reauth and try again.",
   );
   process.exit(result.status ?? 1);

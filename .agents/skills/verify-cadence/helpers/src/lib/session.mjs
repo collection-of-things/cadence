@@ -7,7 +7,7 @@
 // inherited route can steer the app at a real device or stale code.
 //
 // Two flavors:
-//   dev      — repo Electron + apps/desktop (needs pnpm -r build + cargo build)
+//   dev      - repo Electron + apps/desktop (needs bun run build + cargo build)
 //   packaged — apps/desktop/release/linux-unpacked/cadence (needs dist:dir)
 //
 // Ready = the renderer is up AND window.cadence answers getSnapshot().

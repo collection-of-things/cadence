@@ -15,7 +15,7 @@ implements (docs/prototype-v1.md links to it).
   capability records, coordinator events, audio-service JSON-RPC.
 - `apps/desktop` — Electron main: shell, coordinator, library, adapters, IPC.
 - `apps/ui` — React renderer: now-playing, library, queue, visuals.
-- `apps/web`: the landing page (React + Vite). `pnpm --filter @cadence/web dev` under `portless`.
+- `apps/web`: the landing page (React + Vite). `bun run --filter @cadence/web dev` under `portless`.
 - `apps/mobile`: Expo phone app: pairs over Wi-Fi, remote control, plays the queue on the phone (see its README).
 - `services/audio` — Rust binary: decode -> PCM graph -> FFT -> CPAL.
 - `scripts/` — fixtures + verify.
@@ -25,11 +25,11 @@ implements (docs/prototype-v1.md links to it).
 ## Quick start
 
 ```bash
-pnpm install
-pnpm build            # typecheck + build all packages
+bun install
+bun run build         # typecheck + build all packages
 cargo build           # Rust audio service
-pnpm verify           # all checks incl. Rust tests + headless playback probe
-pnpm dev              # launches Electron dev (needs a display)
+bun run verify        # all checks incl. Rust tests + headless playback probe
+bun run dev           # launches Electron dev (needs a display)
 ```
 
 ## Apple Music on macOS (and Windows)
@@ -37,7 +37,7 @@ pnpm dev              # launches Electron dev (needs a display)
 Apple Music streams Widevine-protected audio. On macOS and Windows, Apple's
 license server only grants licenses to an Electron build with a **production
 VMP signature** from Castlabs EVS. Castlabs' prebuilt Electron (installed by
-`pnpm install`) carries only a development signature, so without this step
+`bun install`) carries only a development signature, so without this step
 Apple Music signs in and browses but every song is refused with
 "Apple Music refused the playback license" (`MEDIA_LICENSE`, -42585).
 Linux has no such requirement.
@@ -48,11 +48,11 @@ One-time setup with your own (free) Castlabs EVS account, then sign:
 python3 -m venv ~/.local/share/cadence/evs-venv      # Homebrew Python blocks global pip
 ~/.local/share/cadence/evs-venv/bin/python -m pip install --upgrade castlabs-evs
 ~/.local/share/cadence/evs-venv/bin/python -m castlabs_evs.account signup   # or: account reauth
-pnpm vmp:sign                            # signs node_modules' Electron in place
-pnpm vmp:sign --check                    # verify
+bun run vmp:sign                            # signs node_modules' Electron in place
+bun run vmp:sign --check                    # verify
 ```
 
-Re-run `pnpm vmp:sign` whenever Electron is reinstalled.
+Re-run `bun run vmp:sign` whenever Electron is reinstalled.
 
 ## Verification
 
@@ -61,7 +61,7 @@ checks, follow [verify-cadence](.agents/skills/verify-cadence/SKILL.md). It runs
 a private display and PipeWire core without closing the user's app or changing
 its audio. The guide distinguishes readiness, playback proof and mock captures.
 
-`pnpm verify` runs the checks in [scripts/verify.sh](scripts/verify.sh). Its Electron
+`bun run verify` runs the checks in [scripts/verify.sh](scripts/verify.sh). Its Electron
 smoke step can be skipped when the listed system tools are absent, so a final
 PASS alone does not prove Electron ran. Read the step output and run the skill's
 selected flows for end-to-end evidence. Harness regression tests are a separate
