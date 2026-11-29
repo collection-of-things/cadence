@@ -61,12 +61,13 @@ a { color: inherit; text-decoration: none; }
 .nav-links a:hover { color: var(--ink); background: rgb(255 255 255 / 0.06); }
 
 /* ---- hero: a rounded box filled with the shader, on the page ground ---- */
-.hero { height: calc(100svh - var(--nav-h)); min-height: 620px; padding: 0 clamp(10px, 1.4vw, 20px) 12px; }
+.hero { min-height: calc(100svh - var(--nav-h)); padding: 0 clamp(10px, 1.4vw, 20px) 12px; display: flex; flex-direction: column; }
 .hero-box {
   position: relative; isolation: isolate; overflow: hidden;
   border-radius: clamp(22px, 2.6vw, 36px);
-  height: 100%;
+  flex: 1;
   padding-top: clamp(44px, 7vh, 88px);
+  padding-bottom: clamp(28px, 4vw, 56px);
   display: flex; flex-direction: column; align-items: center;
   background: url(/hero-still.jpg) center / cover, radial-gradient(120% 90% at 20% 100%, #c8492c 0%, #6c1c18 42%, #1d0d0b 100%);
 }
@@ -88,6 +89,15 @@ h1 em { font-style: normal; color: #ffe1cc; }
 .win { position: relative; aspect-ratio: 16 / 10; border-radius: clamp(8px, 1.1vw, 16px); overflow: hidden; background: #0c0c0d; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14), 0 40px 90px -40px rgb(0 0 0 / 0.85), 0 12px 30px -16px rgb(0 0 0 / 0.6); }
 .win img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transform: scale(1.035); filter: blur(10px); transition: opacity 520ms ease-out, transform 900ms var(--ease-drawer), filter 620ms ease-out; }
 .win img.is-on { opacity: 1; transform: none; filter: none; z-index: 1; }
+/* ---- the live app in the hero window: a fixed-layout iframe scaled to fit ---- */
+.demo-win iframe {
+  position: absolute; top: 0; left: 0; z-index: 2;
+  width: 1280px; height: 800px; border: 0;
+  transform: scale(var(--s, 1)); transform-origin: 0 0;
+  opacity: 0; transition: opacity 480ms ease-out;
+}
+.demo-win[data-live] iframe { opacity: 1; }
+.demo-win[data-live] img.is-on { opacity: 0; }
 .story-stage { transform: translateY(calc((0.5 - var(--p, 0)) * 26px)); }
 .cover { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; }
 

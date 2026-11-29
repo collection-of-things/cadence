@@ -18,7 +18,7 @@ import type {
   ScanProgress,
   TrackRef,
 } from '@cadence/protocol';
-import { makeCapabilities, makeLibrary, svgArtwork } from './data';
+import { makeCapabilities, makeDemoLibrary, makeLibrary, svgArtwork } from './data';
 
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
@@ -35,6 +35,10 @@ export class MockCadenceApi implements CadenceApi {
   private caps: RouteCapabilities[];
   private tracks: TrackRef[];
   private albums: LibraryAlbum[];
+  /** Apple-side catalog truth. In demo mode it is its own library; otherwise
+   *  it is the apple-route slice of the mock library, as before. */
+  private catalogTracks: TrackRef[];
+  private catalogAlbums: LibraryAlbum[];
   private listeners = new Set<(e: CoordinatorEvent) => void>();
   private scanListeners = new Set<(p: ScanProgress) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -52,10 +56,30 @@ export class MockCadenceApi implements CadenceApi {
   constructor() {
     const mockMode = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('cadence_mock') : null;
     const worstCase = mockMode === 'worst';
+    const demoMode = mockMode === 'demo';
     const { tracks, albums } = makeLibrary(worstCase);
-    this.tracks = tracks;
-    this.albums = albums;
+    if (demoMode) {
+      const demoLib = makeDemoLibrary();
+      this.tracks = demoLib.local.tracks;
+      this.albums = demoLib.local.albums;
+      this.catalogTracks = demoLib.apple.tracks;
+      this.catalogAlbums = demoLib.apple.albums;
+    } else {
+      this.tracks = tracks;
+      this.albums = albums;
+      this.catalogTracks = tracks.filter((t) => t.route === 'apple-musickit');
+      this.catalogAlbums = albums.filter((a) => this.catalogTracks.some((t) => t.album === a.title));
+    }
     this.caps = makeCapabilities();
+    if (demoMode) {
+      // The demo pretends Apple Music is signed in and playing.
+      const apple = this.routeCaps('apple-musickit');
+      if (apple) {
+        apple.state = 'ready';
+        delete apple.stateDetail;
+        apple.playback.canPlay = apple.playback.canPause = apple.playback.canSeek = apple.playback.canNextPrevious = true;
+      }
+    }
 
     const demo = [tracks[0]!, tracks[8]!, tracks[9]!, tracks[17]!, tracks[24]!, tracks[31]!, tracks[32]!, tracks[5]!];
     const worst = [tracks[0]!, tracks[1]!, tracks[2]!, tracks[3]!, tracks[4]!, tracks[5]!, tracks[6]!, tracks[8]!];
@@ -63,6 +87,7 @@ export class MockCadenceApi implements CadenceApi {
       mockMode === 'empty' ? [] :
       mockMode === 'one' ? [tracks[0]!] :
       mockMode === 'many' ? Array.from({ length: 1000 }, (_, i) => tracks[i % tracks.length]!) :
+      demoMode ? this.demoQueue() :
       worstCase ? worst : demo;
     this.queue = {
       owner: 'coordinator',
@@ -95,6 +120,24 @@ export class MockCadenceApi implements CadenceApi {
       },
     };
     this.timer = setInterval(() => this.tick(), 50);
+  }
+
+  /** Queue for the landing-page demo: local albums and Apple songs in one
+   *  Up Next, paused part-way through the first track. */
+  private demoQueue(): TrackRef[] {
+    const find = (list: TrackRef[], title: string): TrackRef => {
+      const track = list.find((t) => t.title === title);
+      if (!track) throw new Error(`demo queue is missing "${title}"`);
+      return track;
+    };
+    return [
+      find(this.tracks, 'Dreams'),
+      find(this.catalogTracks, 'Blinding Lights'),
+      find(this.tracks, 'Weird Fishes/Arpeggi'),
+      find(this.catalogTracks, 'Birds of a Feather'),
+      find(this.tracks, 'The Less I Know the Better'),
+      find(this.tracks, 'Get Lucky'),
+    ];
   }
 
   dispose() {
@@ -666,10 +709,8 @@ export class MockCadenceApi implements CadenceApi {
       if (cap && cap.state !== 'ready') {
         throw new Error('Apple Music is not signed in — sign in to browse the catalog.');
       }
-      const appleTracks = this.tracks.filter((t) => t.route === 'apple-musickit');
-      const appleAlbums = this.albums
-        .filter((a) => appleTracks.some((t) => t.album === a.title))
-        .map((a): CatalogContainer => ({
+      const appleTracks = this.catalogTracks;
+      const appleAlbums = this.catalogAlbums.map((a): CatalogContainer => ({
           kind: 'album',
           id: `mock-album-${a.id}`,
           route,
@@ -683,6 +724,20 @@ export class MockCadenceApi implements CadenceApi {
       const songEntries = (list: TrackRef[]): CatalogEntry[] =>
         list.map((track) => ({ kind: 'song', track }));
       const albumEntries = appleAlbums.map((album): CatalogEntry => ({ kind: 'album', album }));
+      const artistSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const artistNames = [...new Set(appleTracks.map((t) => t.artists[0]?.name ?? 'Unknown Artist'))];
+      const artistEntry = (name: string): CatalogEntry => ({
+        kind: 'artist',
+        artist: { kind: 'artist', id: `mock-artist-${artistSlug(name)}`, route, provider: 'apple', name },
+      });
+      // The UI sends back the emitted `mock-album-…` / `mock-artist-…` ids.
+      const albumById = (id: string) => this.catalogAlbums.find((a) => `mock-album-${a.id}` === id);
+      const artistNameById = (id: string) =>
+        artistNames.find((name) => `mock-artist-${artistSlug(name)}` === id);
+      const trackBySongId = (songId: string) =>
+        appleTracks.find(
+          (t) => t.source.kind === 'provider' && (t.source.catalogId === songId || t.source.providerItemId === songId),
+        );
 
       switch (request.kind) {
         case 'search': {
@@ -763,24 +818,35 @@ export class MockCadenceApi implements CadenceApi {
         case 'album':
         case 'playlist':
         case 'libraryDetail': {
-          const title = appleAlbums[0]?.title ?? 'Mock Album';
+          const album = ('id' in request ? albumById(request.id) : undefined) ?? this.catalogAlbums[0];
+          const title = album?.title ?? 'Mock Album';
           const tracks = appleTracks.filter((t) => t.album === title).length
             ? appleTracks.filter((t) => t.album === title)
             : appleTracks;
           return {
             title,
-            ...(appleAlbums[0]?.subtitle ? { subtitle: appleAlbums[0].subtitle } : {}),
-            ...(appleAlbums[0]?.artwork ? { artwork: appleAlbums[0].artwork } : {}),
+            ...(album?.artist ? { subtitle: album.artist } : {}),
+            ...(album?.artwork ? { artwork: album.artwork } : {}),
             sections: [{ id: 'tracks', title: 'Tracks', entries: songEntries(tracks) }],
           };
         }
         case 'artist': {
-          const name = 'Fjordline';
+          const name = artistNameById(request.id) ?? artistNames[0] ?? 'Mock Artist';
           return {
             title: name,
             sections: [
-              { id: 'artist-top-songs', title: 'Top Songs', entries: songEntries(appleTracks.slice(0, 6)) },
-              { id: 'artist-top-albums', title: 'Top Albums', entries: albumEntries },
+              {
+                id: 'artist-top-songs',
+                title: 'Top Songs',
+                entries: songEntries(appleTracks.filter((t) => t.artists.some((a) => a.name === name)).slice(0, 6)),
+              },
+              {
+                id: 'artist-top-albums',
+                title: 'Top Albums',
+                entries: albumEntries.filter(
+                  (e) => e.kind === 'album' && this.catalogAlbums.some((a) => `mock-album-${a.id}` === e.album.id && a.artist === name),
+                ),
+              },
             ],
           };
         }
@@ -804,7 +870,7 @@ export class MockCadenceApi implements CadenceApi {
                 {
                   id: 'library-artists',
                   title: 'Artists',
-                  entries: [{ kind: 'artist', artist: { kind: 'artist', id: 'mock-artist-1', route, provider: 'apple', name: 'Fjordline' } }],
+                  entries: artistNames.map(artistEntry),
                 },
               ],
             };
@@ -825,19 +891,36 @@ export class MockCadenceApi implements CadenceApi {
             ],
           };
         }
-        case 'lyrics':
-          return { sections: [], lyrics: '[00:00.50]Signal on the wire\n[00:04.00]Numbers in the rain' };
-        case 'songLinks':
+        case 'lyrics': {
+          const track = trackBySongId(request.songId);
+          return { sections: [], lyrics: track?.lyrics ?? '' };
+        }
+        case 'songLinks': {
+          const track = trackBySongId(request.songId);
+          const album = track ? this.catalogAlbums.find((a) => a.title === track.album) : undefined;
+          const artistName = track?.artists[0]?.name;
+          const entries: CatalogEntry[] = [];
+          if (album) {
+            entries.push({
+              kind: 'album',
+              album: {
+                kind: 'album',
+                id: `mock-album-${album.id}`,
+                route,
+                provider: 'apple',
+                title: album.title,
+                ...(album.artwork ? { artwork: album.artwork } : {}),
+                itemCount: album.trackCount,
+                ...(album.year !== undefined ? { year: album.year } : {}),
+                ...(album.artist ? { subtitle: album.artist } : {}),
+              },
+            });
+          }
+          if (artistName) entries.push(artistEntry(artistName));
           return {
-            sections: [{
-              id: 'song-links',
-              title: '',
-              entries: [
-                { kind: 'album', album: { kind: 'album', id: 'al.mock-1', route, provider: 'apple', title: 'Mock Album' } },
-                { kind: 'artist', artist: { kind: 'artist', id: 'ar.mock-1', route, provider: 'apple', name: 'Mock Artist' } },
-              ],
-            }],
+            sections: [{ id: 'song-links', title: '', entries }],
           };
+        }
         case 'addToLibrary':
           return { sections: [] };
       }

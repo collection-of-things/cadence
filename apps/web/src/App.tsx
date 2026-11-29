@@ -1,6 +1,7 @@
 import { volumeLevelToGain } from '@cadence/protocol';
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { Shots, type ShotId } from './Shots';
+import { HeroApp } from './Demo';
 import { bindClickSounds, setSound, useSound } from './sound';
 import { Shader } from './Shader';
 import { useScrollProgress } from './scroll';
@@ -76,7 +77,7 @@ function Hero() {
           </div>
         </div>
         <div className="hero-window">
-          <Shots active="home" only={['home']} />
+          <HeroApp />
         </div>
       </div>
     </section>
