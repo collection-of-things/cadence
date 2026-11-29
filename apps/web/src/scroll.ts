@@ -9,8 +9,10 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
  * frame and returned quantised to `steps` so React only renders on a change.
  * `pin`: from the element's top reaching the viewport top to its bottom
  * reaching the viewport bottom (a tall section with a sticky child).
- * `pass`: from the element entering the viewport to its centre reaching the
- * viewport's centre.
+ * `pass`: from the element's top reaching 70% of the viewport to it reaching
+ * 25%, so the motion finishes as the section settles into view.
+ * `exit`: from the element's top leaving the viewport top to the element
+ * leaving the viewport.
  */
 export function useScrollProgress<T extends HTMLElement>(mode: Mode, steps = 100): [RefObject<T | null>, number] {
   const ref = useRef<T>(null);
@@ -28,10 +30,10 @@ export function useScrollProgress<T extends HTMLElement>(mode: Mode, steps = 100
       const vh = window.innerHeight;
       const p =
         mode === 'exit'
-          ? clamp(-r.top / Math.max(1, r.height / 2))
+          ? clamp(-r.top / Math.max(1, r.height))
           : mode === 'pin'
             ? clamp(-r.top / Math.max(1, r.height - vh))
-            : clamp((vh - r.top) / Math.max(1, vh / 2 + r.height / 2));
+            : clamp((vh * 0.7 - r.top) / Math.max(1, vh * 0.45));
       // --p eases toward the scroll position so linked motion glides instead of stepping with the wheel.
       shown = shown < 0 || still || Math.abs(p - shown) < 0.0005 ? p : shown + (p - shown) * 0.14;
       el.style.setProperty('--p', shown.toFixed(4));
