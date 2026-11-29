@@ -34,7 +34,6 @@ function Nav() {
           <a href="#player">Player</a>
           <a href="#sources">Sources</a>
           <a href="#engine">Engine</a>
-          <a href="#phone">Phone</a>
         </nav>
         <button
           type="button"
@@ -193,8 +192,8 @@ function Sources() {
             has not proven.
           </p>
         </div>
-        <div className="split">
-          <div className="tabs" role="tablist" aria-label="Sources" data-rise>
+        <div className="panel frame report" data-rise>
+          <div className="tabs" role="tablist" aria-label="Sources">
             {ROUTES.map((r, i) => (
               <button
                 key={r.id}
@@ -223,21 +222,14 @@ function Sources() {
               </button>
             ))}
           </div>
-          <div className="panel frame report" data-rise id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
-            <div className="report-head">
-              <i aria-hidden="true" />
-              <b>{route.name}</b>
-              <span className="state">Ready</span>
-            </div>
-            <dl key={route.id}>
-              {route.rows.map(([k, v, tone], i) => (
-                <div key={k} style={{ '--i': i } as CSSProperties}>
-                  <dt>{k}</dt>
-                  <dd data-tone={tone}>{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
+          <dl key={route.id} id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
+            {route.rows.map(([k, v, tone], i) => (
+              <div key={k} style={{ '--i': i } as CSSProperties}>
+                <dt>{k}</dt>
+                <dd data-tone={tone}>{v}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </div>
     </section>
@@ -394,60 +386,6 @@ const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'Arro
   );
 }
 
-function Phone() {
-  const [ref, p] = useScrollProgress<HTMLElement>('pass', 100);
-  const onPhone = p > 0.5;
-  return (
-    <section className="section" id="phone" ref={ref} aria-labelledby="phone-h">
-      <div className="wrap split">
-        <div className="split-copy" data-rise>
-          <h2 id="phone-h">A phone app that takes over playback.</h2>
-          <p className="sub">
-            Pair a phone over Wi-Fi with a QR code or a six-digit code. It shows what the computer is playing, controls it, and can carry
-            your local files on from the same queue.
-          </p>
-          <p className="sub">Only one device plays at a time. When the phone starts, the computer pauses.</p>
-        </div>
-        <div className="handoff" data-rise data-on={onPhone ? 'phone' : 'computer'}>
-          <div className="panel frame device-mac">
-            <small>Computer</small>
-            <div className="device-row">
-              <img className="cover" src="./demo-art/rumours.jpg" alt="" width={440} height={440} loading="lazy" />
-              <span>
-                <b>Dreams</b>
-                <i>Fleetwood Mac</i>
-              </span>
-              <span className="live">
-                <span className="eq" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                {onPhone ? 'Paused' : 'Playing'}
-              </span>
-            </div>
-          </div>
-          <div className="link" aria-hidden="true">
-            <i />
-          </div>
-          <div className="device-phone">
-            <div className="phone-screen">
-              <small>{onPhone ? 'Playing on this phone' : 'Playing on the computer'}</small>
-              <img className="cover" src="./demo-art/rumours.jpg" alt="" width={440} height={440} loading="lazy" />
-              <b>Dreams</b>
-              <i>Rumours · Fleetwood Mac</i>
-              <span className="phone-rail">
-                <span />
-              </span>
-              <span className="phone-btn">{onPhone ? 'Send back to computer' : 'Play on this phone'}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function Close() {
   return (
     <section className="section close" aria-labelledby="close-h">
@@ -504,7 +442,6 @@ export function App() {
         <Sources />
         <Engine />
         <Volume />
-        <Phone />
         <Close />
       </main>
       <footer className="footer">
