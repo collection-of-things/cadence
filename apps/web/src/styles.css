@@ -84,6 +84,20 @@ h1 em { font-style: normal; color: #ffe1cc; }
   transform: translateY(calc(var(--p, 0) * -22%)) scale(calc(0.94 + var(--p, 0) * 0.06));
   will-change: transform;
 }
+.hero-copy { transform: translateY(calc(var(--p, 0) * -40px)); opacity: calc(1 - var(--p, 0) * 1.4); }
+
+/* ---- the app window: real screenshots stacked in one frame ---- */
+.win { position: relative; aspect-ratio: 16 / 10; border-radius: clamp(8px, 1.1vw, 16px); overflow: hidden; background: #0c0c0d; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14), 0 40px 90px -40px rgb(0 0 0 / 0.85), 0 12px 30px -16px rgb(0 0 0 / 0.6); }
+.win img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transform: scale(1.035); filter: blur(10px); transition: opacity 520ms ease-out, transform 900ms var(--ease-drawer), filter 620ms ease-out; }
+.win img.is-on { opacity: 1; transform: none; filter: none; z-index: 1; }
+.story-stage { transform: translateY(calc((0.5 - var(--p, 0)) * 26px)); }
+.cover { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; }
+
+.sound { display: grid; place-items: center; width: 44px; height: 44px; margin-right: -20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; transition: color 160ms ease-out, background-color 160ms ease-out, transform 160ms var(--ease-out); }
+.sound:hover { color: var(--ink); background: rgb(255 255 255 / 0.06); }
+.sound:active { transform: scale(0.92); }
+.sound[aria-pressed='true'] { color: var(--ink); }
+.sound svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 
 @media (prefers-reduced-motion: no-preference) {
   .hero-copy > * { animation: rise 700ms var(--ease-out) both; }
@@ -91,6 +105,11 @@ h1 em { font-style: normal; color: #ffe1cc; }
   .hero-copy > :nth-child(3) { animation-delay: 140ms; }
   .hero-copy > :nth-child(4) { animation-delay: 210ms; }
   .hero-window .win { animation: rise-window 1000ms var(--ease-out) 260ms both; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-rise] { opacity: 0; transform: translateY(28px); filter: blur(6px); transition: opacity 700ms ease-out, transform 1000ms var(--ease-drawer), filter 700ms ease-out; }
+  [data-rise].is-in { opacity: 1; transform: none; filter: none; }
+  .split > [data-rise]:nth-child(2), .close-grid > [data-rise]:nth-child(2) { transition-delay: 110ms; }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
 @keyframes rise-window { from { opacity: 0; transform: translateY(72px); } }
@@ -120,7 +139,7 @@ h2 { font: 600 clamp(31px, 3.5vw, 50px) / 1.08 var(--font-display); letter-spaci
 
 /* ---- sources ---- */
 .tabs { display: grid; gap: 6px; margin-top: 32px; }
-.tab { display: flex; gap: 14px; align-items: flex-start; width: 100%; padding: 14px 16px; border: 0; border-radius: 16px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms ease-out, transform 160ms var(--ease-out); }
+.tab { position: relative; display: flex; gap: 14px; align-items: flex-start; width: 100%; padding: 14px 16px; border: 0; border-radius: 16px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms ease-out, transform 160ms var(--ease-out); }
 .tab:hover { background: rgb(255 255 255 / 0.04); }
 .tab:active { transform: scale(0.99); }
 .tab[aria-selected='true'] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--hair); }
@@ -226,7 +245,9 @@ h2 { font: 600 clamp(31px, 3.5vw, 50px) / 1.08 var(--font-display); letter-spaci
 }
 @media (max-width: 900px) {
   .nav-links { display: none; }
-  .nav-row { justify-content: space-between; }
+  .nav-row { gap: 12px; }
+  .brand { margin-right: auto; }
+  .sound { margin-right: -4px; }
   .split, .split-flip, .close-grid { grid-template-columns: minmax(0, 1fr); }
   .split-flip > .split-copy { order: -1; }
   .story-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; align-content: center; }

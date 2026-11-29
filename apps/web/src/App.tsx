@@ -1,6 +1,7 @@
 import { volumeLevelToGain } from '@cadence/protocol';
-import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { AppWindow, Cover, LYRICS, type WindowView } from './AppWindow';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { Shots, type ShotId } from './Shots';
+import { bindClickSounds, setSound, useSound } from './sound';
 import { Shader } from './Shader';
 import { useScrollProgress } from './scroll';
 
@@ -19,6 +20,7 @@ function Mark() {
 }
 
 function Nav() {
+  const sound = useSound();
   return (
     <header className="nav">
       <div className="wrap nav-row">
@@ -32,6 +34,20 @@ function Nav() {
           <a href="#engine">Engine</a>
           <a href="#phone">Phone</a>
         </nav>
+        <button
+          type="button"
+          className="sound"
+          data-quiet
+          aria-pressed={sound}
+          aria-label="Click sounds"
+          title={sound ? 'Click sounds on' : 'Click sounds off'}
+          onClick={() => setSound(!sound)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9.5v5h3.5L12 18V6L7.500 9.500H4z" fill="currentColor" stroke="none" />
+            {sound ? <path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11" /> : <path d="M16 9.500l5 5M21 9.500l-5 5" />}
+          </svg>
+        </button>
         <a className="btn btn-light btn-sm" href={REPO}>
           Get the source
         </a>
@@ -65,37 +81,29 @@ function Hero() {
           </div>
         </div>
         <div className="hero-window">
-          <AppWindow view="home" label="The Cadence window on its Home page: a shelf of six albums above the player bar." />
+          <Shots active="home" only={['home']} />
         </div>
       </div>
     </section>
   );
 }
 
-const CHAPTERS: { title: string; body: string; view: WindowView; queue: boolean }[] = [
+const CHAPTERS: { title: string; body: string }[] = [
   {
     title: 'Your albums open the app',
     body: 'Point Cadence at a folder. Albums line up on shelves by the tags in your files, with what you played last underneath.',
-    view: 'home',
-    queue: false,
   },
   {
     title: 'An album tints the window',
-    body: 'Open a record and its artwork colours the page. The playing track holds the accent, so you can find your place in a long album.',
-    view: 'album',
-    queue: false,
+    body: 'Open a record and its artwork colours the page. The playing track is highlighted, so you can find your place in a long album.',
   },
   {
     title: 'Lyrics keep time',
     body: 'Synced lyrics come from embedded tags or an .lrc file beside the track. The sung line stays sharp, and a click on any line seeks to it.',
-    view: 'now',
-    queue: false,
   },
   {
     title: 'One queue holds every source',
-    body: 'A local FLAC can follow an Apple Music song. Each row names the route it plays through, and the queue stays above whatever page is open.',
-    view: 'now',
-    queue: true,
+    body: 'A local FLAC can follow a Spotify or Apple Music song. Up Next takes the place of the lyrics, and every row names the source it plays from.',
   },
 ];
 
@@ -103,9 +111,7 @@ function Player() {
   const [ref, p] = useScrollProgress<HTMLElement>('pin', 200);
   const scaled = p * CHAPTERS.length;
   const step = Math.min(CHAPTERS.length - 1, Math.floor(scaled));
-  const within = Math.min(1, scaled - 2);
-  const lyric = step < 2 ? 3 : Math.min(LYRICS.length - 3, 3 + Math.floor(Math.max(0, within) * 5));
-  const chapter = CHAPTERS[step]!;
+  const shot: ShotId = step === 0 ? 'home' : step === 1 ? 'album' : step === 3 ? 'queue' : scaled - 2 < 0.5 ? 'lyrics-1' : 'lyrics-2';
   return (
     <section className="story" id="player" ref={ref} aria-labelledby="player-h">
       <div className="story-pin">
@@ -122,13 +128,7 @@ function Player() {
             </ol>
           </div>
           <div className="story-stage">
-            <AppWindow
-              view={chapter.view}
-              queue={chapter.queue}
-              lyric={lyric}
-              seek={0.12 + p * 0.6}
-              label={`The Cadence window: ${chapter.title.toLowerCase()}.`}
-            />
+            <Shots active={shot} />
           </div>
         </div>
       </div>
@@ -189,7 +189,7 @@ function Sources() {
   return (
     <section className="section" id="sources" aria-labelledby="sources-h">
       <div className="wrap split">
-        <div className="split-copy">
+        <div className="split-copy" data-rise>
           <h2 id="sources-h">Four sources, each with an honest report.</h2>
           <p className="sub">
             Streaming services do not all hand over the same audio. Cadence shows what each route can do on your machine and marks what it
@@ -225,7 +225,7 @@ function Sources() {
             ))}
           </div>
         </div>
-        <div className="panel frame report" id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
+        <div className="panel frame report" data-rise id="route-panel" role="tabpanel" aria-labelledby={`tab-${route.id}`} data-route={route.id}>
           <div className="report-head">
             <i aria-hidden="true" />
             <b>{route.name}</b>
@@ -261,14 +261,14 @@ function Engine() {
   return (
     <section className="section" id="engine" ref={ref} aria-labelledby="engine-h">
       <div className="wrap">
-        <div className="head">
+        <div className="head" data-rise>
           <h2 id="engine-h">A Rust audio engine under the window.</h2>
           <p className="sub">
             Local playback does not run in the browser layer. A separate Rust service decodes with FFmpeg into one PCM graph and writes to
             the device through CPAL.
           </p>
         </div>
-        <div className="panel frame pipe" data-lit={lit}>
+        <div className="panel frame pipe" data-rise data-lit={lit}>
           <ol className="pipe-row">
             {STAGES.map(([name, note], i) => (
               <li key={name} className={i < lit ? 'is-lit' : ''}>
@@ -322,7 +322,7 @@ function Volume() {
   return (
     <section className="section" id="volume" aria-labelledby="volume-h">
       <div className="wrap split split-flip">
-        <div className="panel frame vol-demo">
+        <div className="panel frame vol-demo" data-rise>
           <div className="vol-read">
             <span>
               <small>Level</small>
@@ -378,7 +378,7 @@ const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'Arro
           <i className="curve-dot" />
           </div>
         </div>
-        <div className="split-copy">
+        <div className="split-copy" data-rise>
           <h2 id="volume-h">A volume bar tuned to your ear.</h2>
           <p className="sub">
             Drag the bar. The level you see is cubed before it reaches the engine, so a step near the top sounds as large as a step near the
@@ -399,7 +399,7 @@ function Phone() {
   return (
     <section className="section" id="phone" ref={ref} aria-labelledby="phone-h">
       <div className="wrap split">
-        <div className="split-copy">
+        <div className="split-copy" data-rise>
           <h2 id="phone-h">A phone app that takes over playback.</h2>
           <p className="sub">
             Pair a phone over Wi-Fi with a QR code or a six-digit code. It shows what the computer is playing, controls it, and can carry
@@ -407,11 +407,11 @@ function Phone() {
           </p>
           <p className="sub">Only one device plays at a time. When the phone starts, the computer pauses.</p>
         </div>
-        <div className="handoff" data-on={onPhone ? 'phone' : 'computer'}>
+        <div className="handoff" data-rise data-on={onPhone ? 'phone' : 'computer'}>
           <div className="panel frame device-mac">
             <small>Computer</small>
             <div className="device-row">
-              <Cover art="figure" />
+              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
               <span>
                 <b>Pale Machines II</b>
                 <i>Aurora Fields</i>
@@ -432,7 +432,7 @@ function Phone() {
           <div className="device-phone">
             <div className="phone-screen">
               <small>{onPhone ? 'Playing on this phone' : 'Playing on the computer'}</small>
-              <Cover art="figure" />
+              <img className="cover" src="./shots/art.jpg" alt="" width={440} height={440} loading="lazy" />
               <b>Pale Machines II</b>
               <i>Midnight Cartography · Aurora Fields</i>
               <span className="phone-rail">
@@ -451,14 +451,14 @@ function Close() {
   return (
     <section className="section close" aria-labelledby="close-h">
       <div className="wrap close-grid">
-        <div>
+        <div data-rise>
           <h2 id="close-h">Build Cadence from source.</h2>
           <p className="sub">The whole player is in one repository: the Electron shell, the React interface, the Rust audio service and the phone app.</p>
           <a className="btn btn-light" href={REPO}>
             Get the source
           </a>
         </div>
-        <pre className="panel frame term" aria-label="Commands to build and run Cadence">
+        <pre className="panel frame term" data-rise aria-label="Commands to build and run Cadence">
           <code>
             <span>git clone {REPO}</span>
             <span>cd cadence</span>
@@ -474,6 +474,22 @@ function Close() {
 }
 
 export function App() {
+  useEffect(bindClickSounds, []);
+  useEffect(() => {
+    const els = document.querySelectorAll('[data-rise]');
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          e.target.classList.add('is-in');
+          io.unobserve(e.target);
+        }
+      },
+      { rootMargin: '0px 0px -12% 0px' },
+    );
+    els.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, []);
   return (
     <>
       <a className="skip" href="#main">
