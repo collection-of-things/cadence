@@ -349,6 +349,7 @@ function Volume() {
             data-held={held ? '' : undefined}
             style={{ '--level': level } as CSSProperties}
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.currentTarget.setPointerCapture(e.pointerId);
               setHeld(true);
               move(e);
@@ -357,10 +358,11 @@ function Volume() {
             onPointerUp={release}
             onPointerCancel={release}
             onKeyDown={(e) => {
-              const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -0.05 : 0;
-              if (!d) return;
+                            const end = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : null;
+const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -0.05 : 0;
+              if (!d && end === null) return;
               e.preventDefault();
-              setLevel((v) => Math.min(1, Math.max(0, Math.round((v + d) * 100) / 100)));
+              setLevel((v) => end ?? Math.min(1, Math.max(0, Math.round((v + d) * 100) / 100)));
             }}
           >
             <div className="vol-bar" ref={bar}>
