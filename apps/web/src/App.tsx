@@ -64,9 +64,7 @@ function Hero() {
         <Shader />
         <div className="hero-copy">
           <h1>
-            Your files and streams,
-            <br />
-            <em>in one queue.</em>
+            The open-source music player <em>for files and streams.</em>
           </h1>
           <div className="actions">
             <a className="btn btn-light" href={REPO}>
@@ -87,20 +85,20 @@ function Hero() {
 
 const CHAPTERS: { title: string; body: string }[] = [
   {
-    title: 'Your library opens first',
-    body: 'Point Cadence at a folder. It reads the tags in your files and lists every album, with the last one you played first.',
+    title: 'Your albums open the app',
+    body: 'Point Cadence at a folder. Albums line up on shelves by the tags in your files, with what you played last underneath.',
   },
   {
-    title: 'An album colours the window',
-    body: 'Open an album and its artwork sets the colour of the page. The playing track stays marked, so you can find your place.',
+    title: 'An album tints the window',
+    body: 'Open a record and its artwork colours the page. The playing track is highlighted, so you can find your place in a long album.',
   },
   {
     title: 'Lyrics keep time',
-    body: "Synced lyrics come from the file's tags or an .lrc file beside it. The current line is marked, and clicking any line seeks to it.",
+    body: 'Synced lyrics come from embedded tags or an .lrc file beside the track. The sung line stays sharp, and a click on any line seeks to it.',
   },
   {
     title: 'One queue holds every source',
-    body: 'A local FLAC can follow a Spotify or Apple Music song. Up Next replaces the lyrics, and every row names its source.',
+    body: 'A local FLAC can follow a Spotify or Apple Music song. Up Next takes the place of the lyrics, and every row names the source it plays from.',
   },
 ];
 
@@ -114,7 +112,7 @@ function Player() {
       <div className="story-pin">
         <div className="wrap story-grid">
           <div className="story-copy">
-            <h2 id="player-h">One window for albums, lyrics and the queue.</h2>
+            <h2 id="player-h">A player that changes with the music.</h2>
             <ol className="chapters">
               {CHAPTERS.map((c, i) => (
                 <li key={c.title} className={i === step ? 'is-on' : ''} aria-current={i === step ? 'step' : undefined}>
@@ -137,12 +135,12 @@ const ROUTES = [
   {
     id: 'local',
     name: 'Local files',
-    line: 'FLAC, WAV, MP3 and ALAC, decoded by Cadence.',
+    line: 'FLAC, WAV, MP3 and ALAC, decoded by Cadence itself.',
     rows: [
       ['Engine', 'Cadence audio service', 'yes'],
-      ['Decoded by Cadence', 'Yes', 'yes'],
+      ['Decoded audio in the graph', 'Yes', 'yes'],
       ['Equaliser', 'Yes, parametric', 'yes'],
-      ['Top quality', 'As good as the file', 'yes'],
+      ['Quality ceiling', 'Whatever the file holds', 'yes'],
     ],
   },
   {
@@ -151,31 +149,31 @@ const ROUTES = [
     line: 'Sign in, browse your library and play through MusicKit.',
     rows: [
       ['Engine', 'MusicKit', 'info'],
-      ['Decoded by Cadence', 'No', 'no'],
+      ['Decoded audio in the graph', 'No', 'no'],
       ['Equaliser', 'Yes', 'yes'],
-      ['Top quality', 'AAC. No lossless or Atmos on web', 'info'],
+      ['Quality ceiling', 'AAC. No lossless or Atmos on web', 'info'],
     ],
   },
   {
     id: 'youtube',
     name: 'YouTube Music',
-    line: "Plays in YouTube Music's own player inside the app.",
+    line: 'Plays in YouTube Music’s own player inside the app.',
     rows: [
       ['Engine', 'YouTube Music player', 'info'],
-      ['Decoded by Cadence', 'Not tested', 'unknown'],
-      ['Equaliser', 'Not tested', 'unknown'],
-      ['Top quality', 'Opus, about 256 kbps', 'info'],
+      ['Decoded audio in the graph', 'Not established', 'unknown'],
+      ['Equaliser', 'Not established', 'unknown'],
+      ['Quality ceiling', 'Opus, about 256 kbps', 'info'],
     ],
   },
   {
     id: 'spotify',
     name: 'Spotify',
-    line: 'Premium accounts play through librespot.',
+    line: 'Premium accounts play through librespot into the same graph.',
     rows: [
       ['Engine', 'librespot', 'info'],
-      ['Decoded by Cadence', 'Yes, on macOS and Linux', 'yes'],
+      ['Decoded audio in the graph', 'Yes, on macOS and Linux', 'yes'],
       ['Equaliser', 'Yes, on macOS and Linux', 'yes'],
-      ['Top quality', 'Ogg Vorbis 320 kbps', 'info'],
+      ['Quality ceiling', 'Ogg Vorbis 320 kbps', 'info'],
     ],
   },
 ] as const;
@@ -187,10 +185,10 @@ function Sources() {
     <section className="section" id="sources" aria-labelledby="sources-h">
       <div className="wrap split">
         <div className="split-copy" data-rise>
-          <h2 id="sources-h">Four sources, and what each one can do.</h2>
+          <h2 id="sources-h">Four sources, each with an honest report.</h2>
           <p className="sub">
-            Streaming services do not all hand over the same audio. Cadence lists what each source can do on your machine and marks what it
-            has not tested.
+            Streaming services do not all hand over the same audio. Cadence shows what each route can do on your machine and marks what it
+            has not proven.
           </p>
           <div className="tabs" role="tablist" aria-label="Sources">
             {ROUTES.map((r, i) => (
@@ -260,10 +258,10 @@ function Engine() {
       <div className="engine-pin">
         <div className="wrap">
           <div className="head" data-rise>
-            <h2 id="engine-h">Playback runs in a separate Rust process.</h2>
+            <h2 id="engine-h">A Rust audio engine under the window.</h2>
             <p className="sub">
-              Local files do not play in the page. A Rust service decodes them with FFmpeg, mixes them in one graph, and writes to your output
-              device through CPAL.
+              Local playback does not run in the browser layer. A separate Rust service decodes with FFmpeg into one PCM graph and writes to
+              the device through CPAL.
             </p>
           </div>
           <div className="panel frame pipe" data-rise data-lit={lit}>
@@ -378,12 +376,13 @@ const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'Arro
           </div>
         </div>
         <div className="split-copy" data-rise>
-          <h2 id="volume-h">A volume bar with even steps.</h2>
+          <h2 id="volume-h">A volume bar tuned to your ear.</h2>
           <p className="sub">
-            Drag the bar. The level you see is cubed before it reaches the engine, so a step at the top sounds as big as a step at the bottom.
+            Drag the bar. The level you see is cubed before it reaches the engine, so a step near the top sounds as large as a step near the
+            bottom.
           </p>
           <p className="sub">
-            The bar has no knob. Hold it and it grows, shows the exact number, and stretches past either end before it settles back.
+            The bar has no knob. It swells when you hold it, shows the exact number, and stretches past either end before settling back.
           </p>
         </div>
       </div>
@@ -398,10 +397,10 @@ function Phone() {
     <section className="section" id="phone" ref={ref} aria-labelledby="phone-h">
       <div className="wrap split">
         <div className="split-copy" data-rise>
-          <h2 id="phone-h">Your phone can take over playback.</h2>
+          <h2 id="phone-h">A phone app that takes over playback.</h2>
           <p className="sub">
-            Pair a phone over Wi-Fi with a QR code or a six-digit code. It shows what the computer plays, controls it, and can continue your
-            local files from the same queue.
+            Pair a phone over Wi-Fi with a QR code or a six-digit code. It shows what the computer is playing, controls it, and can carry
+            your local files on from the same queue.
           </p>
           <p className="sub">Only one device plays at a time. When the phone starts, the computer pauses.</p>
         </div>
@@ -451,7 +450,7 @@ function Close() {
       <div className="wrap close-grid">
         <div data-rise>
           <h2 id="close-h">Build Cadence from source.</h2>
-          <p className="sub">The Electron shell, the React interface, the Rust audio service and the phone app all live in one repository.</p>
+          <p className="sub">The whole player is in one repository: the Electron shell, the React interface, the Rust audio service and the phone app.</p>
           <a className="btn btn-light" href={REPO}>
             Get the source
           </a>
