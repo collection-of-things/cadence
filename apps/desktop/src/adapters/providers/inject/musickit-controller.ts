@@ -431,8 +431,15 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     return accountStorefront;
   }
 
-  async function requireFullPlayback() {
-    if (!mk.isAuthorized) throw new Error('Sign in to Apple Music to play full songs.');
+  // Select previews for anonymous catalog items and full audio for subscribers.
+  let anonymousPreview = false;
+  async function configurePlayback(allowPreview) {
+    if (!mk.isAuthorized) {
+      if (!allowPreview) throw new Error('Sign in to Apple Music to play full songs.');
+      mk.previewOnly = true;
+      anonymousPreview = true;
+      return;
+    }
     const subscribed = typeof mk.hasMusicSubscription === 'function'
       ? await mk.hasMusicSubscription() : await mk.hasMusicSubscription;
     if (subscribed === false) throw new Error('An active Apple Music subscription is required to play full songs.');
@@ -440,6 +447,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     // music.apple.com can leave its shared SDK in PREVIEW_ONLY even for a
     // signed-in subscriber. This public setter selects protected full audio.
     mk.previewOnly = false;
+    anonymousPreview = false;
     requestHighQuality();
   }
 
@@ -566,7 +574,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       // Stop the old stream immediately, before any asynchronous account or
       // queue work. Loading the replacement must never replay its old tail.
       await mk.pause();
-      await requireFullPlayback();
+      await configurePlayback(spec.type !== 'station');
       const arg = itemSpecToQueueArg(spec);
       appended = null;
       if (spec.type === 'station') {
@@ -593,7 +601,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       // can target the previous item; skipping zero retains its old position.
       const targetSeconds = Math.max(0, positionMs || 0) / 1000;
       if (spec.type !== 'station' && (targetSeconds > 0 || mk.currentPlaybackTime > 0)) {
-        await mk.seekToTime(targetSeconds);
+        await mk.seekToTime(anonymousPreview && mk.currentPlaybackDuration > 0
+          ? Math.min(targetSeconds, mk.currentPlaybackDuration) : targetSeconds);
       }
     } finally {
       changingQueue = false;
@@ -633,7 +642,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     const posMs = Math.round((mk.currentPlaybackTime || 0) * 1000);
     const element = findElement();
     const preview = mk.previewOnly === true || /\/preview(?:[./]|$)/i.test(element?.currentSrc || '');
-    const clipped = !changingQueue && preview && catalogDuration > 0 && streamDuration > 0 &&
+    const clipped = !changingQueue && !anonymousPreview && preview && catalogDuration > 0 && streamDuration > 0 &&
       streamDuration + 2000 < catalogDuration &&
       (st === STATES.playing || st === STATES.ended || st === STATES.completed);
     if (clipped) {
@@ -723,10 +732,12 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     // Skip inside the mirrored queue (manual next landing on a prefetch).
     async skipTo(spec, attempt, expectedId = String(spec.id)) {
       const qi = queueInfo();
-      if (qi.nextItemId !== expectedId) return setQueueAndPlay(spec, 0, attempt);
+      if (qi.nextItemId !== expectedId || anonymousPreview === !!mk.isAuthorized) {
+        return setQueueAndPlay(spec, 0, attempt);
+      }
       beginQueueChange(attempt);
       try {
-        await requireFullPlayback();
+        await configurePlayback(spec.type !== 'station');
         const from = qi.position;
         // The queue slot moves before the stream does: confirm the requested
         // item itself is the one now playing.
@@ -741,7 +752,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     },
     async pause() { await mk.pause(); post(true); return true; },
     async resume() {
-      await requireFullPlayback();
+      if (!anonymousPreview) await configurePlayback(false);
       applyOutputVolume();
       await readyGraph();
       await confirmStart(() => mk.play());
@@ -755,7 +766,9 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       const fading = mk.playbackState === STATES.playing || seekGain < 1;
       if (fading && seekGain > 0) await fadeSeek(seekGain, 0, sequence);
       try {
-        await mk.seekToTime(ms / 1000);
+        const seconds = ms / 1000;
+        await mk.seekToTime(anonymousPreview && mk.currentPlaybackDuration > 0
+          ? Math.min(seconds, mk.currentPlaybackDuration) : seconds);
         post(true);
         return true;
       } finally {

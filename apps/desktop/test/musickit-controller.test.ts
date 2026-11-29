@@ -11,6 +11,7 @@ type Call = { api: string } | { setQueue: true; previewOnly: boolean; storefront
 type Item = { id: string; attributes: { durationInMillis: number }; playParams: { kind: string } };
 interface Controller {
   play(spec: { type: "song" | "station"; id: string }, positionMs: number): Promise<Record<string, unknown>>;
+  pause(): Promise<boolean>;
   resume(): Promise<boolean>;
   seek(positionMs: number): Promise<boolean>;
   setVolume(volume: number): boolean;
@@ -379,10 +380,14 @@ describe("real injected MusicKit controller", () => {
     expect(calls.some(c => "seek" in c)).toBe(false);
   });
 
-  it("refuses anonymous preview playback before creating a queue", async () => {
-    const { ctl, calls } = await harness({ authorized: false });
-    await expect(ctl.play(song, 0)).rejects.toThrow(/sign in/i);
-    expect(calls.some(c => "setQueue" in c)).toBe(false);
+  it("plays and resumes an anonymous preview without treating it as a clipped full song", async () => {
+    const { ctl, mk, calls, events } = await harness({ authorized: false });
+    await ctl.play(song, 0);
+    expect(calls).toContainEqual({ setQueue: true, previewOnly: true, storefront: "us" });
+    expect(mk.currentPlaybackDuration).toBe(90);
+    await ctl.pause();
+    await ctl.resume();
+    expect(events.some(e => e.name === "error")).toBe(false);
   });
 
   it("refuses preview playback for an account without a subscription", async () => {

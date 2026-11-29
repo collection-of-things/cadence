@@ -281,29 +281,18 @@ describe("signed-out Apple playback", () => {
   const playEvals = (page: { evals: string[] }) =>
     page.evals.filter((e) => e.startsWith("window.__cadenceCtl.play("));
 
-  it("reports one sign-in error, never reaches MusicKit, and leaves local playback running", async () => {
+  it("hands off local playback to an Apple Music preview while signed out", async () => {
     const r = rig();
     await r.coordinator.handleCommand({ kind: "setQueue", items: [fakeItem("l1", "local")], startIndex: 0 });
     expect(r.coordinator.getSnapshot().status).toBe("playing");
-    const localLease = r.coordinator.getSnapshot().lease;
     r.page.authorized = false;
-    r.local.calls.length = 0;
     r.events.length = 0;
 
     await r.coordinator.handleCommand({ kind: "setQueue", items: [appleItem("a")], startIndex: 0 });
 
-    const errs = errors(r.events);
-    expect(errs).toHaveLength(1);
-    expect(errs[0]).toMatchObject({
-      route: "apple-musickit",
-      code: "unauthenticated",
-      retriable: false,
-      message: "Sign in to Apple Music to play full songs.",
-    });
-    expect(playEvals(r.page)).toHaveLength(0);
-    // The preflight refused before the handoff: the local engine was never stopped.
-    expect(r.local.calls.filter((c) => c.startsWith("stop"))).toEqual([]);
-    expect(r.coordinator.getSnapshot().lease).toEqual(localLease);
+    expect(errors(r.events)).toEqual([]);
+    expect(playEvals(r.page)).toHaveLength(1);
+    expect(r.coordinator.getSnapshot().lease?.route).toBe("apple-musickit");
   });
 
   it("reports one sign-in error when authorization is lost after the preflight", async () => {

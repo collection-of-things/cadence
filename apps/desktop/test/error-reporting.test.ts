@@ -117,15 +117,13 @@ describe("Apple Music adapter auth surface", () => {
     return { adapter, events };
   }
 
-  it("reports canPlay only while authorized", async () => {
-    expect((await apple(false).adapter.capabilities()).playback.canPlay).toBe(false);
+  it("reports playback available for previews and full songs", async () => {
+    expect((await apple(false).adapter.capabilities()).playback.canPlay).toBe(true);
     expect((await apple(true).adapter.capabilities()).playback.canPlay).toBe(true);
   });
 
-  it("refuses the playback preflight while signed out, with a typed sign-in error", async () => {
-    const err = await apple(false).adapter.prepare().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(RouteError);
-    expect(err).toMatchObject({ code: "unauthenticated", retriable: false });
+  it("prepares playback while signed out", async () => {
+    await expect(apple(false).adapter.prepare()).resolves.toBeUndefined();
   });
 
   it("still browses the catalog while signed out", async () => {
