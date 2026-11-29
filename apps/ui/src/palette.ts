@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 
-export type Rgb = [number, number, number];
+import { fromHsl, toHsl, type Rgb } from './color';
+
+export type { Rgb } from './color';
 
 export const DEFAULT_PALETTE: Rgb[] = [
   [72, 88, 150],
@@ -11,8 +13,7 @@ export const DEFAULT_PALETTE: Rgb[] = [
 const cache = new Map<string, Promise<Rgb[] | null>>();
 
 /**
- * Extract up to 3 representative colors from artwork. Saturated, mid-luma
- * pixels win; the result feeds the ambient shader and accent variables.
+ * Extract up to three representative hues for the artwork theme.
  * Returns null when the image cannot be sampled (tainted, missing, decode fail).
  */
 export function extractPalette(url: string): Promise<Rgb[] | null> {
@@ -61,53 +62,47 @@ async function sample(url: string): Promise<Rgb[] | null> {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   ctx.drawImage(img, 0, 0, size, size);
-  const data = ctx.getImageData(0, 0, size, size).data;
-
-  // Score each pixel by saturation * mid-luma weight; keep the best per hue bucket.
-  const buckets = new Map<number, { score: number; rgb: Rgb }>();
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i]! / 255;
-    const g = data[i + 1]! / 255;
-    const b = data[i + 2]! / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const sat = max === 0 ? 0 : (max - min) / max;
-    const score = sat * (1 - Math.abs(luma - 0.45) * 1.6) * max;
-    if (score <= 0.02) continue;
-    const bucket = Math.floor(max * 8) * 32 + Math.floor(min * 4); // coarse chroma cell
-    const cur = buckets.get(bucket);
-    if (!cur || score > cur.score) {
-      buckets.set(bucket, { score, rgb: [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)] });
-    }
-  }
-  const top = [...buckets.values()].sort((a, b) => b.score - a.score).slice(0, 3).map((v) => v.rgb);
-  return top.length ? top.map(liftColor) : null;
+  return paletteFromPixels(ctx.getImageData(0, 0, size, size).data);
 }
 
-/* Lift a sampled colour toward the wash's usable range: a murky dark
- * extraction gets saturation and mid-luma so it can carry an atmosphere
- * instead of dimming the page. HSL-space lift, no lib. */
-function liftColor(rgb: Rgb): Rgb {
-  const [r0, g0, b0] = rgb.map((v) => v / 255) as [number, number, number];
-  const max = Math.max(r0, g0, b0);
-  const min = Math.min(r0, g0, b0);
-  const l = (max + min) / 2;
-  const d = max - min;
-  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-  let hue = 0;
-  if (d !== 0) {
-    if (max === r0) hue = 60 * (((g0 - b0) / d) % 6);
-    else if (max === g0) hue = 60 * ((b0 - r0) / d + 2);
-    else hue = 60 * ((r0 - g0) / d + 4);
+/** Rank hue groups by coverage, then keep distinct colors for the background. */
+export function paletteFromPixels(data: Uint8ClampedArray): Rgb[] | null {
+  const bucketWidth = 15;
+  const buckets = new Map<number, { weight: number; rgb: Rgb }>();
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    const rgb: Rgb = [data[i]!, data[i + 1]!, data[i + 2]!];
+    const [hue] = toHsl(rgb);
+    const chroma = (Math.max(...rgb) - Math.min(...rgb)) / 255;
+    if (chroma < 0.08 || data[i + 3]! < 128) continue;
+
+    // Favor areas of color over isolated vivid pixels. Pastels still count.
+    const weight = 0.5 + chroma;
+    const key = Math.floor(hue / bucketWidth);
+    const bucket = buckets.get(key) ?? { weight: 0, rgb: [0, 0, 0] };
+    const total = bucket.weight + weight;
+    bucket.rgb = [
+      (bucket.rgb[0] * bucket.weight + rgb[0] * weight) / total,
+      (bucket.rgb[1] * bucket.weight + rgb[1] * weight) / total,
+      (bucket.rgb[2] * bucket.weight + rgb[2] * weight) / total,
+    ];
+    bucket.weight = total;
+    buckets.set(key, bucket);
   }
-  if (hue < 0) hue += 360;
-  const sat2 = Math.max(sat, 0.42);           // chroma floor
-  const l2 = Math.min(0.62, Math.max(0.38, l + (l < 0.35 ? 0.14 : 0))); // luma band
-  const c = (1 - Math.abs(2 * l2 - 1)) * sat2;
-  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-  const m = l2 - c / 2;
-  const seg = Math.floor(hue / 60) % 6;
-  const [rp, gp, bp] = ([[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]] as const)[seg]!;
-  return [Math.round((rp + m) * 255), Math.round((gp + m) * 255), Math.round((bp + m) * 255)];
+
+  const ranked = [...buckets.values()].sort((a, b) => b.weight - a.weight);
+  const strongest = ranked[0];
+  if (!strongest) return null;
+  const selected: Rgb[] = [];
+  const hues: number[] = [];
+  for (const { rgb, weight } of ranked) {
+    if (selected.length === 3 || weight < strongest.weight * 0.12) break;
+    const [hue, saturation, lightness] = toHsl(rgb);
+    if (hues.some((other) => {
+      const distance = Math.abs(hue - other);
+      return Math.min(distance, 360 - distance) < 38;
+    })) continue;
+    hues.push(hue);
+    selected.push(fromHsl([hue, Math.max(saturation, 0.35), Math.min(0.72, Math.max(lightness, 0.38))]));
+  }
+  return selected.length ? selected : null;
 }
