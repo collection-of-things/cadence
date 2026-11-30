@@ -179,7 +179,13 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   private installBackoffUntil = 0;
 
   /** Boot the hidden MusicKit session for catalog, previews, or full playback. */
-  async prepare(): Promise<void> {
+  async prepare(item?: QueueItem): Promise<void> {
+    // Signed-out listeners can preview songs, but stations need an account.
+    // Check the live page before the coordinator silences the outgoing route.
+    if (item?.track.source.kind === "provider" && specFor(item.track).type === "station") {
+      if (!(await this.evalCtl<boolean>("isAuthorized()"))) throw signInRequired(SIGN_IN_TO_PLAY);
+      return;
+    }
     await this.ensureSession();
   }
 
@@ -231,11 +237,14 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
    * the session re-installs on did-finish-load, so retry a transient miss.
    * Non-idempotent calls (POSTs, mutations) are never retried. */
   private async evalCtl<T>(call: string, opts: { retry?: boolean; timeoutMs?: number } = {}): Promise<T> {
+    const signOutVersion = this.signOutVersion;
     await this.ensureSession();
+    if (signOutVersion !== this.signOutVersion) throw signInRequired(SIGNED_OUT);
     try {
       return await this.session.eval<T>(`window.__cadenceCtl.${call}`, opts.timeoutMs);
     } catch (e) {
       if (opts.retry === false) throw e;
+      if (signOutVersion !== this.signOutVersion) throw signInRequired(SIGNED_OUT);
       // A timed-out page gets no retry — probing it costs another timeout.
       if (/timed out/i.test((e as Error).message)) throw e;
       // A license refusal came from a live controller — nothing to retry.
@@ -247,8 +256,10 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
         .catch(() => "missing");
       if (present === "object" || present === "function") throw e;
       await new Promise((r) => setTimeout(r, 800));
+      if (signOutVersion !== this.signOutVersion) throw signInRequired(SIGNED_OUT);
       this.installed = false;
       await this.ensureSession();
+      if (signOutVersion !== this.signOutVersion) throw signInRequired(SIGNED_OUT);
       return this.session.eval<T>(`window.__cadenceCtl.${call}`, opts.timeoutMs);
     }
   }

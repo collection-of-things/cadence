@@ -671,6 +671,36 @@ describe("apple adapter page events", () => {
     (sess as any).eval = origEval;
   });
 
+  it("does not replay a missing-controller call after sign-out", async () => {
+    vi.useFakeTimers();
+    try {
+      const origEval = sess.eval.bind(sess);
+      const storefront = "window.__cadenceCtl.storefront()";
+      sess.eval = async (expr) => {
+        if (expr === storefront && !sess.evals.includes(storefront)) {
+          sess.evals.push(expr);
+          throw new Error("controller missing");
+        }
+        if (expr === "typeof window.__cadenceCtl") {
+          sess.evals.push(expr);
+          return "undefined";
+        }
+        return origEval(expr);
+      };
+
+      const result = adapter.catalog({ kind: "search", text: "x" }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sess.evals).toEqual([storefront, "typeof window.__cadenceCtl"]);
+      await adapter.signOut();
+      await vi.advanceTimersByTimeAsync(800);
+
+      expect(await result).toMatchObject({ code: "unauthenticated", message: expect.stringContaining("signed out") });
+      expect(sess.evals.filter((expr) => expr === storefront)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("an operation mid-prepare when sign-out starts can't reach the controller", async () => {
     const origPrep = sess.prepare.bind(sess);
     const origEval = sess.eval.bind(sess);

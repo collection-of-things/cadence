@@ -601,7 +601,7 @@ export class Coordinator {
     this.emitSnapshot();
 
     try {
-      await this.withTimeout(adapter.prepare(), 15_000, "adapter.prepare");
+      await this.withTimeout(adapter.prepare(item), 15_000, "adapter.prepare");
     } catch (cause) {
       // Roll back: outgoing keeps its lease, adapter and queue position.
       // If intent moved while prepare was in flight (an engine
