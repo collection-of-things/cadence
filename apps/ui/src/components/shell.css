@@ -61,12 +61,10 @@
   pointer-events: none;
   opacity: 0;
   background:
-    radial-gradient(70% 55% at 62% -6%, color-mix(in oklab, var(--page-tint) 84%, #fff 6%), transparent 70%),
-    linear-gradient(180deg,
-      var(--page-tint) 0%,
-      color-mix(in oklab, var(--page-tint) 62%, #08080a) 34%,
-      color-mix(in oklab, var(--page-tint-2) 40%, #060607) 72%,
-      #060607 100%);
+    radial-gradient(72% 76% at 0% 4%, var(--page-tint) 8%, transparent 75%),
+    radial-gradient(72% 76% at 100% 4%, var(--page-tint-2) 8%, transparent 75%),
+    radial-gradient(95% 83% at 50% 8%, var(--page-tint-3) 16%, transparent 78%),
+    #060607;
 }
 .page-wash.is-on { opacity: 0.88; }
 .sidebar { position: relative; z-index: 1; }

@@ -5,6 +5,7 @@
   --acc-ink: rgb(10 12 24);
   --amb1: rgb(30 36 66);
   --amb2: rgb(16 18 32);
+  --amb3: rgb(16 18 32);
   /* service colour: Apple red, or local violet; marks the active nav row */
   --svc: #fa2d48;
 
@@ -1316,7 +1317,8 @@ button:disabled {
 .ambient-wash {
   background:
     radial-gradient(90% 70% at 18% 8%, var(--amb1), transparent 70%),
-    radial-gradient(80% 80% at 85% 95%, var(--amb2), transparent 72%);
+    radial-gradient(80% 80% at 92% 18%, var(--amb2), transparent 72%),
+    radial-gradient(85% 75% at 55% 75%, var(--amb3), transparent 72%);
 }
 .ambient-veil {
   background:

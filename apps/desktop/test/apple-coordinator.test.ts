@@ -281,29 +281,43 @@ describe("signed-out Apple playback", () => {
   const playEvals = (page: { evals: string[] }) =>
     page.evals.filter((e) => e.startsWith("window.__cadenceCtl.play("));
 
-  it("reports one sign-in error, never reaches MusicKit, and leaves local playback running", async () => {
+  it("hands off local playback to an Apple Music preview while signed out", async () => {
     const r = rig();
     await r.coordinator.handleCommand({ kind: "setQueue", items: [fakeItem("l1", "local")], startIndex: 0 });
     expect(r.coordinator.getSnapshot().status).toBe("playing");
-    const localLease = r.coordinator.getSnapshot().lease;
     r.page.authorized = false;
-    r.local.calls.length = 0;
     r.events.length = 0;
 
     await r.coordinator.handleCommand({ kind: "setQueue", items: [appleItem("a")], startIndex: 0 });
 
-    const errs = errors(r.events);
-    expect(errs).toHaveLength(1);
-    expect(errs[0]).toMatchObject({
-      route: "apple-musickit",
-      code: "unauthenticated",
-      retriable: false,
-      message: "Sign in to Apple Music to play full songs.",
+    expect(errors(r.events)).toEqual([]);
+    expect(playEvals(r.page)).toHaveLength(1);
+    expect(r.coordinator.getSnapshot().lease?.route).toBe("apple-musickit");
+  });
+
+  it("keeps the outgoing lease when an Apple Music station requires sign-in", async () => {
+    const r = rig();
+    const station = appleItem("radio");
+    station.track.source = { kind: "provider", providerItemId: "radio", uri: "am:station:radio" };
+    await r.coordinator.handleCommand({
+      kind: "setQueue", items: [fakeItem("l1"), station], startIndex: 0,
     });
-    expect(playEvals(r.page)).toHaveLength(0);
-    // The preflight refused before the handoff: the local engine was never stopped.
-    expect(r.local.calls.filter((c) => c.startsWith("stop"))).toEqual([]);
-    expect(r.coordinator.getSnapshot().lease).toEqual(localLease);
+    const lease = r.coordinator.getSnapshot().lease;
+    expect(lease?.route).toBe("local");
+    r.page.authorized = false;
+    r.page.playError = new Error("Sign in to Apple Music to play full songs.");
+
+    await r.coordinator.handleCommand({ kind: "next" });
+
+    expect(r.local.calls.some((call) => call.startsWith("stop:"))).toBe(false);
+    expect(playEvals(r.page)).toEqual([]);
+    expect(r.coordinator.getSnapshot().lease).toEqual(lease);
+    expect(r.coordinator.getQueue().currentIndex).toBe(0);
+    expect(errors(r.events)).toEqual([expect.objectContaining({
+      route: "apple-musickit", code: "unauthenticated", retriable: false,
+    })]);
+    await r.coordinator.handleCommand({ kind: "pause" });
+    expect(r.local.calls).toContain(`pause:g${lease?.generationId}`);
   });
 
   it("reports one sign-in error when authorization is lost after the preflight", async () => {

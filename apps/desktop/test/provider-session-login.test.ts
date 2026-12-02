@@ -237,7 +237,7 @@ describe("Apple adapter keeps the login restorable", () => {
   it("never restores a login after sign-out", async () => {
     const promote = vi.fn(async () => true);
     const a = adapterWith({ alive: false, promoteCookie: promote, hasSessionCookies: async () => false });
-    Object.assign(a, { signedOut: true });
+    Object.assign(a, { skipLoginRestore: true });
     await a.capabilities();
     expect(promote).not.toHaveBeenCalled();
   });

@@ -2,7 +2,7 @@
  * AppleMusicKitAdapter event/queue logic with a faked ProviderSession —
  * covers the council-flagged paths without a live music.apple.com.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { AppleMusicKitAdapter, parseContextRate } from "../src/adapters/providers/apple-musickit.js";
 import { ProviderEvalTimeout } from "../src/adapters/providers/provider-session.js";
 import type { AdapterEvent, QueueItem } from "@cadence/protocol";
@@ -419,7 +419,9 @@ describe("apple adapter page events", () => {
     (sess as any).eval = orig;
   });
 
-  it("a second signIn click while a flow is live reveals instead of stacking", async () => {
+  it("sign-in leaves the web player hidden and retries focus the popup", async () => {
+    const reveal = vi.spyOn(sess, "reveal");
+    const focusPopup = vi.spyOn(sess, "focusPopup");
     const orig = sess.eval.bind(sess);
     (sess as any).eval = (expr: string) => {
       sess.evals.push(expr);
@@ -430,6 +432,8 @@ describe("apple adapter page events", () => {
     const authCalls = sess.evals.filter((e) => e.includes("cadenceCtl.authorize()")).length;
     await adapter.signIn(); // second click — must not stack another authorize()
     expect(sess.evals.filter((e) => e.includes("cadenceCtl.authorize()")).length).toBe(authCalls);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(focusPopup).toHaveBeenCalledOnce();
     (sess as any).eval = orig;
   });
 
@@ -665,6 +669,36 @@ describe("apple adapter page events", () => {
     await p;
     expect(sess.evals.some((e) => e.includes("cadenceCtl.authorize()"))).toBe(false);
     (sess as any).eval = origEval;
+  });
+
+  it("does not replay a missing-controller call after sign-out", async () => {
+    vi.useFakeTimers();
+    try {
+      const origEval = sess.eval.bind(sess);
+      const storefront = "window.__cadenceCtl.storefront()";
+      sess.eval = async (expr) => {
+        if (expr === storefront && !sess.evals.includes(storefront)) {
+          sess.evals.push(expr);
+          throw new Error("controller missing");
+        }
+        if (expr === "typeof window.__cadenceCtl") {
+          sess.evals.push(expr);
+          return "undefined";
+        }
+        return origEval(expr);
+      };
+
+      const result = adapter.catalog({ kind: "search", text: "x" }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sess.evals).toEqual([storefront, "typeof window.__cadenceCtl"]);
+      await adapter.signOut();
+      await vi.advanceTimersByTimeAsync(800);
+
+      expect(await result).toMatchObject({ code: "unauthenticated", message: expect.stringContaining("signed out") });
+      expect(sess.evals.filter((expr) => expr === storefront)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an operation mid-prepare when sign-out starts can't reach the controller", async () => {

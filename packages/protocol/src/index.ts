@@ -242,8 +242,8 @@ export interface RouteAdapter {
   readonly route: RouteId;
   /** Recompute and return the current capability record. */
   capabilities(): Promise<RouteCapabilities>;
-  /** Prepare the engine (spawn view/session). Idempotent. */
-  prepare(): Promise<void>;
+  /** Prepare the engine and check any item prerequisites before handoff. Idempotent. */
+  prepare(item?: QueueItem): Promise<void>;
   /**
    * Load and (optionally) start a queue item under this lease. The adapter
    * must only honor events/commands while the lease generation is current.
