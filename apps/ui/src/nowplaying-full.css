@@ -17,7 +17,7 @@
   --npf-art-fade: min(98%, calc(100vw - var(--npf-col-right) - var(--npf-col-w)));
 }
 /* the top strip drags the window */
-.npf::before { content: ''; position: absolute; z-index: 1; inset: 0 var(--window-controls-w) auto 0; height: 56px; -webkit-app-region: drag; }
+.npf::before { content: ''; position: absolute; z-index: 1; inset: 0 var(--window-controls-strip-right) auto var(--window-controls-strip-left); height: 56px; -webkit-app-region: drag; }
 .npf button, .npf input { -webkit-app-region: no-drag; }
 
 /* ---- artwork: full height on the left, fading into the field ---- */
@@ -47,7 +47,7 @@
 /* Match the top bar controls and move with the sidebar drawer. */
 /* where the top bar's own buttons sit, so they don't jump as the view opens */
 .npf-corner { position: absolute; z-index: 4; top: calc(var(--gap) + 6px); left: calc(var(--gap) + 14px); display: flex; gap: 6px; }
-:root[data-platform='mac'] .npf:not(.has-nav) .npf-corner { left: 88px; }
+:root[data-platform='mac'] .npf:not(.has-nav) .npf-corner, :root[data-window-controls='embedded'][data-window-control-style='macos'] .npf:not(.has-nav) .npf-corner { left: 88px; }
 
 /* the player sits exactly where the docked one was, lifted off the bottom edge */
 .npf { --rail: 0px; }

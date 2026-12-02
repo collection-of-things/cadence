@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { WindowControls } from '../components/WindowControls';
+import { WindowControls, windowControlOrder } from '../components/WindowControls';
 import { hasEmbeddedWindowControls } from '../windowing';
 
 function stubShell(platform: string) {
@@ -38,6 +38,11 @@ describe('embedded window controls', () => {
     expect(html).toContain('aria-label="Close window"');
     expect(html.indexOf('Minimize window')).toBeLessThan(html.indexOf('Maximize window'));
     expect(html.indexOf('Maximize window')).toBeLessThan(html.indexOf('Close window'));
+  });
+
+  it('uses traffic-light order for the macOS style', () => {
+    expect(windowControlOrder('macos')).toEqual(['close', 'minimize', 'maximize']);
+    expect(windowControlOrder('windows')).toEqual(['minimize', 'maximize', 'close']);
   });
 
   it('renders nothing in a standalone browser preview', () => {

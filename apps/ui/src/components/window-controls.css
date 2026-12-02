@@ -1,42 +1,89 @@
 /* Embedded Windows/Linux caption buttons: ordinary renderer elements, no
-   native titleBarOverlay layer. They keep Windows' familiar geometry while
-   borrowing the shell's quiet surface colours. */
+   native titleBarOverlay layer. Windows uses one quiet pill aligned with the
+   top-bar controls; the macOS style uses exposed traffic-light circles. */
 .window-controls {
   position: fixed;
   z-index: 1100;
-  top: 0;
-  right: 0;
-  height: 48px;
+  top: calc(var(--gap) + 6px);
+  right: calc(var(--gap) + 14px);
+  height: 36px;
   display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--capsule);
+  box-shadow: var(--capsule-ring);
   pointer-events: none;
   user-select: none;
 }
 
 .window-controls button {
-  width: 46px;
-  height: 48px;
+  position: relative;
+  width: 32px;
+  height: 30px;
   display: grid;
   place-items: center;
   flex: none;
+  border-radius: 999px;
   color: var(--t2);
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .window-controls button:hover {
-    color: var(--t1);
-    background: var(--well-hi);
-  }
-  .window-controls button.is-close:hover {
-    color: #fff;
-    background: #e81123;
-  }
+.window-controls.is-windows button:hover {
+  color: var(--t1);
+  background: var(--well-hi);
+}
+.window-controls.is-windows button.is-close:hover {
+  color: #fff;
+  background: #e81123;
 }
 
-.window-controls button:active {
+.window-controls.is-windows button:active {
   background: oklch(1 0 0 / 0.14);
 }
-.window-controls button.is-close:active {
+.window-controls.is-windows button.is-close:active {
   background: #c50f1f;
 }
+
+/* macOS style: real traffic-light order and placement in the window's left
+   corner. The hit targets stay tall; only the familiar 12px circles show. */
+.window-controls.is-macos {
+  left: 8px;
+  right: auto;
+  gap: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  /* exactly the three hit targets wide, so group hover can reveal the glyphs */
+  pointer-events: auto;
+}
+.window-controls.is-macos button {
+  width: 24px;
+  height: 36px;
+  color: oklch(0.18 0.02 285 / 0.72);
+}
+.window-controls.is-macos button::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.18);
+}
+.window-controls.is-macos .is-close::before { background: #ff5f57; }
+.window-controls.is-macos .is-minimize::before { background: #febc2e; }
+.window-controls.is-macos .is-maximize::before { background: #28c840; }
+.window-controls.is-macos svg {
+  position: relative;
+  z-index: 1;
+  opacity: 0;
+}
+.window-controls.is-macos:hover svg,
+.window-controls.is-macos:focus-within svg { opacity: 1; }
+.window-controls.is-macos button:hover::before { filter: brightness(1.06); }
