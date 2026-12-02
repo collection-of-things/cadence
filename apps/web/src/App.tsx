@@ -5,6 +5,7 @@ import { HeroApp } from './Demo';
 import { bindClickSounds, setSound, useSound } from './sound';
 import { startSmoothScroll } from './smooth';
 import { Shader } from './Shader';
+import { Waves } from './Waves';
 import { useScrollProgress } from './scroll';
 
 const REPO = 'https://github.com/collection-of-things/cadence';
@@ -445,12 +446,23 @@ export function App() {
         <Close />
       </main>
       <footer className="footer">
+        <div className="footer-band">
+          <Waves />
+          <div className="wrap footer-band-row">
+            <span className="brand footer-wordmark">
+              <Mark />
+              cadence
+            </span>
+            <a className="btn btn-light btn-sm" href={REPO}>
+              Get the source
+            </a>
+          </div>
+        </div>
         <div className="wrap footer-row">
-          <span className="brand">
-            <Mark />
-            cadence
-          </span>
           <a href={REPO}>GitHub</a>
+          <a href="#player">Player</a>
+          <a href="#sources">Sources</a>
+          <a href="#engine">Engine</a>
           <small>Product names are trademarks of their owners.</small>
         </div>
       </footer>

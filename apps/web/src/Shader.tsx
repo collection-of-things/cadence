@@ -2,42 +2,34 @@ import { useEffect, useRef } from 'react';
 
 const VERT = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
 
-/* The same kind of field the app paints behind Now Playing: four soft colour
-   blobs drifting over a domain-warped noise field. All low frequency, so it
-   is drawn at a third of the box and upscaled. */
+/* A generated image of indigo light domes, cover-fit and quantised through a
+   faded ordered Bayer 8x8 dither. The matrix crawls slowly and the image pans
+   almost imperceptibly, so the halftone texture stays alive. Rendered at a third
+   of the box for chunkier dither grain. */
 const FRAG = `precision mediump float;
-uniform vec2 uRes;uniform float uT;
+uniform vec2 uRes;uniform float uT;uniform sampler2D uTex;uniform vec2 uTexRes;
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
- return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
-float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*noise(p);p=p*2.03+11.7;a*=.5;}return v;}
+float bayer2(vec2 a){a=floor(a);return fract(dot(a,vec2(.5,a.y*.75)));}
+float bayer4(vec2 a){return bayer2(.5*a)*.25+bayer2(a);}
+float bayer8(vec2 a){return bayer4(.5*a)*.25+bayer2(a);}
 void main(){
  vec2 uv=gl_FragCoord.xy/uRes;
- vec2 p=(uv-.5)*vec2(uRes.x/uRes.y,1.)*1.1;
- vec2 warp=vec2(fbm(p*1.2+uT*.05),fbm(p*1.2-uT*.04+9.2))-.5;
- vec2 q=p+warp*1.1;
- vec3 c0=vec3(.96,.54,.36);
- vec3 c1=vec3(.80,.20,.14);
- vec3 c2=vec3(1.,.78,.56);
- vec3 c3=vec3(.42,.10,.12);
- vec2 m0=vec2(sin(uT*.093),cos(uT*.071+1.3))*vec2(.7,.3)+vec2(-.35,-.3)+warp*.35;
- vec2 m1=vec2(sin(uT*.067+2.4),cos(uT*.088+4.1))*vec2(.6,.3)+vec2(.45,-.25)-warp*.3;
- vec2 m2=vec2(sin(uT*.119+4.3),cos(uT*.097+2.6))*vec2(.5,.25)+vec2(0.,-.5)+warp*.5;
- vec2 m3=vec2(sin(uT*.052+5.6),cos(uT*.061+.7))*vec2(.7,.3)+vec2(.1,.35);
- float w0=exp(-2.6*dot(q-m0,q-m0));
- float w1=exp(-2.2*dot(q-m1,q-m1));
- float w2=exp(-5.5*dot(q-m2,q-m2))*.55;
- float w3=exp(-1.8*dot(q-m3,q-m3))*.9;
- vec3 col=vec3(.10,.045,.04);
- col+=c0*w0*.62+c1*w1*.7+c2*w2+c3*w3;
- float folds=fbm(vec2(q.x*1.6+q.y*.6,q.y*3.2)-uT*.03);
- col*=.78+.42*folds;
- col*=mix(.62,1.,smoothstep(1.,.25,uv.y));
- col+=(hash(gl_FragCoord.xy+uT)-.5)*.018;
+ float sa=uRes.x/uRes.y,rs=sa/(uTexRes.x/uTexRes.y);
+ vec2 cv=uv-.5;
+ cv+=vec2(sin(uT*.05),cos(uT*.04))*.015;
+ if(rs>1.)cv.y/=rs;else cv.x*=rs;
+ vec3 col=texture2D(uTex,cv+.5).rgb;
+ float vig=smoothstep(1.35,.3,length((uv-.5)*vec2(uRes.x/uRes.y,1.)*1.1));
+ col*=mix(.55,1.3,vig);
+ col=pow(max(col,0.),vec3(1.0));
+ float d=bayer8(gl_FragCoord.xy+floor(uT*1.5)*vec2(1.,3.));
+ col=clamp(floor(col*6.+d)/6.,0.,1.);
+ col*=.62;
+ col+=(hash(gl_FragCoord.xy+uT)-.5)*.012;
  gl_FragColor=vec4(col,1.);}`;
 
-/** Fills its parent with a slow warm colour field. Stops off screen, draws one
- * still frame under reduced motion, and leaves the CSS ground showing when
+/** Fills its parent with the dithered light-dome image. Stops off screen, draws
+ * one still frame under reduced motion, and leaves the CSS ground showing when
  * WebGL is refused. */
 export function Shader() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -72,7 +64,34 @@ export function Shader() {
     ctx.vertexAttribPointer(loc, 2, ctx.FLOAT, false, 0, 0);
     const uRes = ctx.getUniformLocation(prog, 'uRes');
     const uT = ctx.getUniformLocation(prog, 'uT');
+    const uTex = ctx.getUniformLocation(prog, 'uTex');
+    const uTexRes = ctx.getUniformLocation(prog, 'uTexRes');
 
+    const tex = ctx.createTexture();
+    ctx.bindTexture(ctx.TEXTURE_2D, tex);
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGB, 1, 1, 0, ctx.RGB, ctx.UNSIGNED_BYTE, new Uint8Array([4, 8, 20]));
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    ctx.uniform1i(uTex, 0);
+    ctx.uniform2f(uTexRes, 1, 1);
+    let texW = 1;
+    let texH = 1;
+    const img = new Image();
+    img.onload = () => {
+      if (disposed) return;
+      texW = img.naturalWidth;
+      texH = img.naturalHeight;
+      ctx.bindTexture(ctx.TEXTURE_2D, tex);
+      ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 1);
+      ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGB, ctx.RGB, ctx.UNSIGNED_BYTE, img);
+      draw();
+      start();
+    };
+    img.src = `${import.meta.env.BASE_URL}hero-bg.jpg`;
+
+    let disposed = false;
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let visible = true;
     let frame = 0;
@@ -89,8 +108,10 @@ export function Shader() {
       }
     };
     const draw = () => {
+      if (disposed) return;
       resize();
       ctx.uniform2f(uRes, canvas.width, canvas.height);
+      ctx.uniform2f(uTexRes, texW, texH);
       ctx.uniform1f(uT, t);
       ctx.drawArrays(ctx.TRIANGLES, 0, 3);
       canvas.dataset.live = '';
@@ -122,6 +143,7 @@ export function Shader() {
     ro.observe(canvas);
     document.addEventListener('visibilitychange', start);
     return () => {
+      disposed = true;
       io.disconnect();
       ro.disconnect();
       document.removeEventListener('visibilitychange', start);
