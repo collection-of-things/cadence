@@ -17,7 +17,7 @@
   --npf-art-fade: min(98%, calc(100vw - var(--npf-col-right) - var(--npf-col-w)));
 }
 /* the top strip drags the window */
-.npf::before { content: ''; position: absolute; z-index: 1; inset: 0 0 auto 0; height: 56px; -webkit-app-region: drag; }
+.npf::before { content: ''; position: absolute; z-index: 1; inset: 0 var(--window-controls-w) auto 0; height: 56px; -webkit-app-region: drag; }
 .npf button, .npf input { -webkit-app-region: no-drag; }
 
 /* ---- artwork: full height on the left, fading into the field ---- */
