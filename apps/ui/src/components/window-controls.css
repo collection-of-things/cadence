@@ -4,8 +4,8 @@
 .window-controls {
   position: fixed;
   z-index: 1100;
-  top: calc(var(--gap) + 6px);
-  right: calc(var(--gap) + 14px);
+  top: calc(var(--gap) + 10px);
+  right: calc(var(--gap) + 10px);
   height: 36px;
   display: flex;
   align-items: center;

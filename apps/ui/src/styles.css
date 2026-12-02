@@ -140,7 +140,7 @@
 }
 :root[data-window-controls='embedded'] {
   --window-controls-reserve: 114px;
-  --window-controls-strip-right: 128px;
+  --window-controls-strip-right: 124px;
 }
 :root[data-window-controls='embedded'][data-window-control-style='macos'] {
   --window-controls-reserve: 0px;
