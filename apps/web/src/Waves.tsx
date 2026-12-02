@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 
-/* Layered audio waves for the footer: a handful of phase-drifting sine
-   mixtures stroked in the cool palette, each softer than the one in front,
-   like a visualiser heard from far away. Dims to a static drawing under
-   reduced motion and stops off screen. */
+/* EQ-visualiser bars for the footer: rounded vertical bars mirrored on the
+   band's centre line, their levels a slow mixture of sines inside a wide
+   centre-weighted envelope — a visualiser heard from far away. Draws one
+   static frame under reduced motion and stops off screen. */
 export function Waves() {
   const ref = useRef<HTMLCanvasElement>(null);
 
@@ -19,13 +19,6 @@ export function Waves() {
     let last = 0;
     let t = 20;
 
-    const waves = [
-      { color: 'rgba(140, 190, 255, 0.9)', width: 2, amp: 0.16, speed: 1.0, phase: 0 },
-      { color: 'rgba(90, 140, 240, 0.55)', width: 1.6, amp: 0.24, speed: 0.72, phase: 2.1 },
-      { color: 'rgba(70, 90, 220, 0.38)', width: 1.4, amp: 0.32, speed: 0.55, phase: 4.4 },
-      { color: 'rgba(120, 90, 220, 0.25)', width: 1.2, amp: 0.4, speed: 0.4, phase: 6.2 },
-    ];
-
     const draw = () => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
@@ -36,28 +29,28 @@ export function Waves() {
       }
       g.clearRect(0, 0, w, h);
       const mid = h * 0.56;
-      for (const wv of waves) {
+      const n = Math.round(w / (9 * dpr));
+      const bw = (w / n) * 0.5;
+      for (let i = 0; i < n; i++) {
+        const u = (i + 0.5) / n;
+        const x = u * w;
+        const envelope = Math.sin(u * Math.PI) ** 0.8;
+        const lvl =
+          envelope *
+          (0.32 +
+            0.28 * Math.sin(u * 9 + t * 1.6) +
+            0.2 * Math.sin(u * 23 - t * 2.3) +
+            0.18 * Math.sin(u * 41 + t * 3.1)) *
+          h *
+          0.42;
+        const grad = g.createLinearGradient(0, mid - lvl, 0, mid + lvl);
+        grad.addColorStop(0, 'rgba(140,190,255,0.85)');
+        grad.addColorStop(1, 'rgba(70,90,220,0.35)');
+        g.fillStyle = grad;
+        const bh = Math.max(2 * dpr, lvl);
         g.beginPath();
-        const steps = Math.max(64, Math.round(w / 6));
-        for (let i = 0; i <= steps; i++) {
-          const x = (i / steps) * w;
-          const u = i / steps;
-          const envelope = Math.sin(u * Math.PI) ** 1.5;
-          const y =
-            mid +
-            envelope *
-              h *
-              wv.amp *
-              (Math.sin(u * 6.3 + t * wv.speed + wv.phase) * 0.55 +
-                Math.sin(u * 11.7 - t * wv.speed * 1.4 + wv.phase * 1.7) * 0.3 +
-                Math.sin(u * 25.1 + t * wv.speed * 0.6 + wv.phase * 0.6) * 0.15);
-          if (i === 0) g.moveTo(x, y);
-          else g.lineTo(x, y);
-        }
-        g.strokeStyle = wv.color;
-        g.lineWidth = wv.width * dpr;
-        g.lineCap = 'round';
-        g.stroke();
+        g.roundRect(x - bw / 2, mid - bh, bw, bh * 2, bw / 2);
+        g.fill();
       }
     };
 
