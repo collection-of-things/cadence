@@ -74,7 +74,7 @@ a { color: inherit; text-decoration: none; }
   padding-top: clamp(44px, 7vh, 88px);
   padding-bottom: clamp(28px, 4vw, 56px);
   display: flex; flex-direction: column; align-items: center;
-  background: url(/hero-still.jpg) center / cover, radial-gradient(120% 90% at 20% 100%, #c8492c 0%, #6c1c18 42%, #1d0d0b 100%);
+  background: url(/hero-bg.jpg) center / cover, radial-gradient(120% 90% at 20% 100%, #1a3a8c 0%, #0d1840 42%, #05070f 100%);
 }
 .shader { position: absolute; inset: -12px; width: calc(100% + 24px); height: calc(100% + 24px); z-index: -1; opacity: 0; transition: opacity 600ms ease-out; }
 .shader[data-live] { opacity: 1; }
