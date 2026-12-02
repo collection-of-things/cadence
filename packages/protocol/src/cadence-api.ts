@@ -117,6 +117,9 @@ export interface CadenceApi {
   app: {
     minimize(): void;
     toggleMaximize(): void;
+    isMaximized(): Promise<boolean>;
+    /** Subscribe to maximize/restore changes. Returns an unsubscribe function. */
+    onMaximizedChange(cb: (maximized: boolean) => void): () => void;
     close(): void;
     platform: string;
     versions: { electron: string; chrome: string; app: string };

@@ -951,6 +951,8 @@ export class MockCadenceApi implements CadenceApi {
   app = {
     minimize() {},
     toggleMaximize() {},
+    isMaximized: async () => false,
+    onMaximizedChange: () => () => {},
     close() {},
     platform: 'linux',
     versions: { electron: '0.0.0-mock', chrome: '0.0.0-mock', app: '0.1.0' },

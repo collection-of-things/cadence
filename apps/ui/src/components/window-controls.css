@@ -1,0 +1,42 @@
+/* Embedded Windows/Linux caption buttons: ordinary renderer elements, no
+   native titleBarOverlay layer. They keep Windows' familiar geometry while
+   borrowing the shell's quiet surface colours. */
+.window-controls {
+  position: fixed;
+  z-index: 1100;
+  top: 0;
+  right: 0;
+  height: 48px;
+  display: flex;
+  pointer-events: none;
+  user-select: none;
+}
+
+.window-controls button {
+  width: 46px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--t2);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .window-controls button:hover {
+    color: var(--t1);
+    background: var(--well-hi);
+  }
+  .window-controls button.is-close:hover {
+    color: #fff;
+    background: #e81123;
+  }
+}
+
+.window-controls button:active {
+  background: oklch(1 0 0 / 0.14);
+}
+.window-controls button.is-close:active {
+  background: #c50f1f;
+}
