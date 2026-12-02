@@ -133,8 +133,20 @@
   --sidebar-w: var(--sb);
   --topbar-h: 56px;
   --rail-w: clamp(268px, 16.7vw, 320px);
-  /* width the OS window controls take at the top right (0 outside Electron) */
-  --wco-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  /* space reserved for embedded Windows/Linux window controls, and the widths
+     the Now Playing drag strip must leave clear at each side */
+  --window-controls-reserve: 0px;
+  --window-controls-strip-right: 0px;
+  --window-controls-strip-left: 0px;
+}
+:root[data-window-controls='embedded'] {
+  --window-controls-reserve: 114px;
+  --window-controls-strip-right: 124px;
+}
+:root[data-window-controls='embedded'][data-window-control-style='macos'] {
+  --window-controls-reserve: 0px;
+  --window-controls-strip-right: 0px;
+  --window-controls-strip-left: 80px;
 }
 /* a slimmer sidebar on mid-size windows; below 900px it is an icon rail (shell.css) */
 @media (min-width: 901px) and (max-width: 1360px) {

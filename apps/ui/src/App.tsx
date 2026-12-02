@@ -16,6 +16,7 @@ import { Sidebar } from './components/Sidebar';
 import { SourcesView } from './components/SourcesView';
 import { Toasts } from './components/Toasts';
 import { TopBar } from './components/TopBar';
+import { WindowControls } from './components/WindowControls';
 import {
   ArtistView,
   CatalogDetailView,
@@ -87,6 +88,10 @@ export function App() {
   // The artwork's colours tint the whole shell (and every portal); a fixed
   // accent from Settings replaces the artwork's own.
   const accent = usePrefs((p) => p.accent);
+  const windowControlStyle = usePrefs((p) => p.windowControlStyle);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.windowControlStyle = windowControlStyle;
+  }, [windowControlStyle]);
   useEffect(() => {
     applyTheme(themeFromPalette(palette, accentRgb(accent)));
   }, [palette, accent]);
@@ -262,6 +267,7 @@ export function App() {
       {expanded && createPortal(<NowPlayingFull onClose={closeNowPlaying} location={location} onNavigate={navigate} panelShown={panelShown} />, document.body)}
       {createPortal(<Toasts />, document.body)}
     </div>
+    <WindowControls />
     <Ambient />
     </>
   );

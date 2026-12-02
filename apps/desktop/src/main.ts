@@ -33,6 +33,7 @@ import { LibraryDb } from "./library/library-db.js";
 import { LibraryScanner } from "./library/scanner.js";
 import { LibraryService, chokidarWatcherFactory } from "./library/library-service.js";
 import { registerIpcHandlers } from "./ipc.js";
+import { IpcChannels as C } from "./ipc-channels.js";
 import { registerMediaKeys } from "./media-keys.js";
 import { wireQuitGuard } from "./quit-guard.js";
 import { RemoteDevices } from "./remote/remote-devices.js";
@@ -130,13 +131,12 @@ function createWindow(): BrowserWindow {
     // The side panels show this through their translucent surface.
     ...(supportsAcrylic() ? { backgroundMaterial: "acrylic" as const } : { backgroundColor: "#1b1a19" }),
     // Frameless chrome: the renderer's top bar is the title bar. Windows and
-    // Linux draw native window controls over its right edge (the UI reads
-    // env(titlebar-area-*) to keep clear); macOS traffic lights align with the
-    // renderer controls (the accessibility frames land one point up/left).
+    // Linux omit titleBarOverlay so no native controls sit in a layer above
+    // the UI; the renderer embeds its own controls instead. macOS traffic
+    // lights align with the renderer controls (the accessibility frames land
+    // one point up/left).
     titleBarStyle: "hidden",
-    ...(process.platform === "darwin"
-      ? { trafficLightPosition: { x: 10, y: 25 } }
-      : { titleBarOverlay: { color: "#00000000", symbolColor: "#e9e9ee", height: 48 } }),
+    ...(process.platform === "darwin" ? { trafficLightPosition: { x: 10, y: 25 } } : {}),
     webPreferences: {
       preload: join(distDir, "preload.cjs"),
       contextIsolation: true,
@@ -144,6 +144,14 @@ function createWindow(): BrowserWindow {
       nodeIntegration: false,
     },
   });
+  const publishMaximized = () => {
+    if (!win.webContents.isDestroyed()) {
+      win.webContents.send(C.windowMaximizedEvent, win.isMaximized());
+    }
+  };
+  win.on("maximize", publishMaximized);
+  win.on("unmaximize", publishMaximized);
+
   // Tag the shell's renderer so the UI can tell a failed preload apart from
   // other Electron hosts (design tools, previews) that legitimately use the mock.
   win.webContents.setUserAgent(`${win.webContents.getUserAgent()} CadenceShell`);

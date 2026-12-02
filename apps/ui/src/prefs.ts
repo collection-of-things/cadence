@@ -16,6 +16,8 @@ export interface Prefs {
   skipSeconds: SkipSeconds;
   /** Whether Now Playing opens with lyrics beside the artwork. */
   lyricsInNowPlaying: boolean;
+  /** Renderer window-control presentation on Windows/Linux. */
+  windowControlStyle: WindowControlStyle;
 }
 
 /** Fixed accents on offer, besides following the artwork. */
@@ -28,15 +30,17 @@ export const ACCENTS = [
 ] as const satisfies readonly { id: string; label: string; rgb: Rgb }[];
 
 export type AccentId = 'artwork' | (typeof ACCENTS)[number]['id'];
+export type WindowControlStyle = 'windows' | 'macos';
 
 export const SKIP_SECONDS = [5, 10, 15, 30] as const;
 export type SkipSeconds = (typeof SKIP_SECONDS)[number];
 
-const DEFAULTS: Prefs = { accent: 'artwork', movingBackground: true, skipSeconds: 5, lyricsInNowPlaying: true };
+const DEFAULTS: Prefs = { accent: 'artwork', movingBackground: true, skipSeconds: 5, lyricsInNowPlaying: true, windowControlStyle: 'windows' };
 const KEY = 'cadence.prefs.v1';
 
 const isAccent = (v: unknown): v is AccentId => v === 'artwork' || ACCENTS.some((a) => a.id === v);
 const isSkip = (v: unknown): v is SkipSeconds => SKIP_SECONDS.some((s) => s === v);
+const isWindowControlStyle = (v: unknown): v is WindowControlStyle => v === 'windows' || v === 'macos';
 
 /** Read stored preferences; anything missing or malformed falls back to its default. */
 function load(): Prefs {
@@ -49,6 +53,7 @@ function load(): Prefs {
       movingBackground: typeof stored.movingBackground === 'boolean' ? stored.movingBackground : DEFAULTS.movingBackground,
       skipSeconds: isSkip(stored.skipSeconds) ? stored.skipSeconds : DEFAULTS.skipSeconds,
       lyricsInNowPlaying: typeof stored.lyricsInNowPlaying === 'boolean' ? stored.lyricsInNowPlaying : DEFAULTS.lyricsInNowPlaying,
+      windowControlStyle: isWindowControlStyle(stored.windowControlStyle) ? stored.windowControlStyle : DEFAULTS.windowControlStyle,
     };
   } catch {
     // Storage blocked or corrupt: start from the defaults.

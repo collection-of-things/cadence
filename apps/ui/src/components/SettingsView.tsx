@@ -7,6 +7,7 @@ import type { SettingsSection } from '../navigation';
 import { ACCENTS, SKIP_SECONDS, setPrefs, usePrefs } from '../prefs';
 import { ROUTE_STATE_META, activeCapabilities, activeRoute, routeForPlatform, routeLabel } from '../routes';
 import { api, session } from '../session';
+import { hasEmbeddedWindowControls } from '../windowing';
 import type { AudioDevice } from '../store';
 
 const EQ_FREQS = [60, 150, 400, 1000, 2400, 6000, 12000, 15000];
@@ -368,6 +369,7 @@ function PlaybackSection() {
 function AppearanceSection() {
   const accent = usePrefs((p) => p.accent);
   const movingBackground = usePrefs((p) => p.movingBackground);
+  const windowControlStyle = usePrefs((p) => p.windowControlStyle);
   return (
     <Group title="Appearance">
       <Row label="Accent colour" sub="Used for buttons, progress and the song that is on.">
@@ -389,6 +391,18 @@ function AppearanceSection() {
           ))}
         </div>
       </Row>
+      {hasEmbeddedWindowControls() && (
+        <Row label="Window controls" sub="Windows keeps a monochrome pill on the right; macOS uses traffic lights on the left.">
+          <div className="set-seg" role="radiogroup" aria-label="Window controls">
+            <button role="radio" aria-checked={windowControlStyle === 'windows'} className={windowControlStyle === 'windows' ? 'is-on' : ''} onClick={() => setPrefs({ windowControlStyle: 'windows' })}>
+              Windows
+            </button>
+            <button role="radio" aria-checked={windowControlStyle === 'macos'} className={windowControlStyle === 'macos' ? 'is-on' : ''} onClick={() => setPrefs({ windowControlStyle: 'macos' })}>
+              macOS
+            </button>
+          </div>
+        </Row>
+      )}
       <Row label="Moving background" sub="The colour field behind the app drifts while music is on.">
         <input
           type="checkbox"

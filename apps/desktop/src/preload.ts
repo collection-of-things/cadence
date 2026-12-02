@@ -98,6 +98,9 @@ const api: CadenceApi = {
     toggleMaximize: () => {
       void invoke(C.windowToggleMaximize);
     },
+    isMaximized: () => invoke<boolean>(C.windowIsMaximized),
+    onMaximizedChange: (cb: (maximized: boolean) => void) =>
+      subscribe(C.windowMaximizedEvent, cb),
     close: () => {
       void invoke(C.windowClose);
     },

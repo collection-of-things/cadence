@@ -206,6 +206,9 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
+  ipcMain.handle(C.windowIsMaximized, (e) =>
+    BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false,
+  );
   ipcMain.handle(C.windowClose, (e) => {
     BrowserWindow.fromWebContents(e.sender)?.close();
   });
