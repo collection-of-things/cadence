@@ -88,7 +88,7 @@ export function Shader() {
       draw();
       start();
     };
-    img.src = '/hero-bg.jpg';
+    img.src = `${import.meta.env.BASE_URL}hero-bg.jpg`;
 
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let visible = true;
