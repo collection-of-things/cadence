@@ -80,6 +80,7 @@ export function Shader() {
     let texH = 1;
     const img = new Image();
     img.onload = () => {
+      if (disposed) return;
       texW = img.naturalWidth;
       texH = img.naturalHeight;
       ctx.bindTexture(ctx.TEXTURE_2D, tex);
@@ -90,6 +91,7 @@ export function Shader() {
     };
     img.src = `${import.meta.env.BASE_URL}hero-bg.jpg`;
 
+    let disposed = false;
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let visible = true;
     let frame = 0;
@@ -106,6 +108,7 @@ export function Shader() {
       }
     };
     const draw = () => {
+      if (disposed) return;
       resize();
       ctx.uniform2f(uRes, canvas.width, canvas.height);
       ctx.uniform2f(uTexRes, texW, texH);
@@ -140,6 +143,7 @@ export function Shader() {
     ro.observe(canvas);
     document.addEventListener('visibilitychange', start);
     return () => {
+      disposed = true;
       io.disconnect();
       ro.disconnect();
       document.removeEventListener('visibilitychange', start);
