@@ -27,11 +27,11 @@ void main(){
  float w1=exp(-4.2*dot(q-m1,q-m1));
  float w2=exp(-7.0*dot(q-m2,q-m2));
  float wash=exp(-1.1*dot(q,q));
- vec3 col=vec3(.018,.010,.008);
- col+=vec3(.55,.10,.04)*wash*.12;
- col+=vec3(.95,.36,.08)*w0*1.7;
- col+=vec3(1.,.62,.22)*w1*1.35;
- col+=vec3(1.,.86,.58)*w2*1.5;
+ vec3 col=vec3(.006,.010,.022);
+ col+=vec3(.05,.15,.60)*wash*.12;
+ col+=vec3(.10,.35,.95)*w0*1.7;
+ col+=vec3(.30,.65,1.)*w1*1.35;
+ col+=vec3(.75,.92,1.)*w2*1.5;
  float folds=fbm(vec2(q.x*1.5+q.y*.6,q.y*3.)-uT*.028);
  col*=.68+.55*folds;
  float vig=smoothstep(1.35,.3,length((uv-.5)*vec2(uRes.x/uRes.y,1.)*1.1));
