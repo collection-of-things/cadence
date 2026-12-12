@@ -1,10 +1,10 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LyricsSource, TrackRef } from '@cadence/protocol';
 import { fromTimed, parseLyrics, stepLine, type Line, type Word } from './lyricLines';
-import { GLIDE_ID, looksEnglish, sungGroups, SungLine, type SungUnit } from './wordSync';
+import { GLIDE_ID, looksEnglish, lyricDurationMs, sungGroups, SungLine, type SungUnit } from './wordSync';
 import { kernLetters } from './kern';
 import { nextLyricsPosition, type LyricsClock } from './lyricsClock';
-import { positionNow, prefersReducedMotion } from '../hooks';
+import { positionNow, useReducedMotion } from '../hooks';
 import { session } from '../session';
 import { formatTime } from '../format';
 import { useTrackLyrics, type TrackLyrics } from './useTrackLyrics';
@@ -17,16 +17,31 @@ function glideOffset(el: HTMLElement): number {
   return t && t !== 'none' ? parseFloat(t.split(' ')[1] ?? '0') || 0 : 0;
 }
 
+// Keep more of the next verse in view. Very tall lines need room above as well.
+function readingTop(viewport: HTMLElement, line: HTMLElement) {
+  const height = viewport.clientHeight;
+  const anchor = Math.min(height / 2, Math.max(height * 0.36, line.clientHeight / 2 + height * 0.1));
+  const top = line.offsetTop + line.clientHeight / 2 - anchor;
+  return Math.max(0, Math.min(viewport.scrollHeight - height, top));
+}
+
+/** Stop a glide under the pointer without moving the words on screen. */
+function stopGlide(viewport: HTMLElement) {
+  const glides = viewport.getAnimations({ subtree: true }).filter((a) => a.id === GLIDE_ID);
+  const target = (glides[0]?.effect as KeyframeEffect | undefined)?.target;
+  if (target instanceof HTMLElement) viewport.scrollTop -= glideOffset(target);
+  for (const a of glides) a.cancel();
+}
+
 /**
- * Scroll the viewport so `line` sits in its vertical centre. With `glide`,
+ * Scroll the viewport so `line` sits at the reading position. With `glide`,
  * the lines spring there together on --spring-lyric (critically damped, no
  * bounce), on the compositor: the scroll lands at once, and every line in
  * view starts from where it was on screen. The browser's smooth scroll ran
  * on its own short curve and covered half the distance in a frame or two.
  */
 function centreOn(viewport: HTMLElement, line: HTMLElement, glide: boolean): void {
-  const max = viewport.scrollHeight - viewport.clientHeight;
-  const top = Math.max(0, Math.min(max, line.offsetTop - viewport.clientHeight / 2 + line.clientHeight / 2));
+  const top = readingTop(viewport, line);
   const delta = top - viewport.scrollTop;
   if (!glide || Math.abs(delta) < 1) {
     // a jump lands everything where it belongs, mid-glide or not
@@ -36,7 +51,7 @@ function centreOn(viewport: HTMLElement, line: HTMLElement, glide: boolean): voi
   }
   const root = getComputedStyle(document.documentElement);
   const easing = root.getPropertyValue('--spring-lyric').trim() || 'ease-out';
-  const duration = parseFloat(root.getPropertyValue('--t-lyric')) || 810;
+  const duration = lyricDurationMs(root.getPropertyValue('--t-lyric'));
   // lines on screen before or after the scroll; the rest just move
   const from = Math.min(viewport.scrollTop, top) - viewport.clientHeight / 2;
   const to = Math.max(viewport.scrollTop, top) + viewport.clientHeight * 1.5;
@@ -44,11 +59,12 @@ function centreOn(viewport: HTMLElement, line: HTMLElement, glide: boolean): voi
     if (el.offsetTop + el.offsetHeight < from || el.offsetTop > to) return [];
     // an interrupted glide carries on from where the line is, rather than restart
     const carried = glideOffset(el);
-    for (const a of el.getAnimations()) if (a.id === GLIDE_ID) a.cancel();
-    return [{ el, offset: delta + carried }];
+    const previous = el.getAnimations().find((a) => a.id === GLIDE_ID);
+    return [{ el, offset: delta + carried, previous }];
   });
   viewport.scrollTop = top;
-  for (const { el, offset } of moving) {
+  for (const { el, offset, previous } of moving) {
+    previous?.cancel();
     const anim = el.animate([{ translate: `0 ${offset}px` }, { translate: '0 0' }], { duration, easing });
     anim.id = GLIDE_ID;
   }
@@ -137,6 +153,7 @@ function lineAt(lines: Line[], position: number, hint: number): number {
  */
 export function Lyrics({ track }: { track: TrackRef }) {
   const lyrics = useTrackLyrics(track);
+  const reduced = useReducedMotion();
   const raw = lyrics.text;
   const timed = lyrics.lines;
   const lines = useMemo(() => (timed?.length ? fromTimed(timed) : parseLyrics(raw ?? '')), [raw, timed]);
@@ -155,14 +172,8 @@ export function Lyrics({ track }: { track: TrackRef }) {
   const manualUntil = useRef(0);
   const [following, setFollowing] = useState(true);
   const unpause = useCallback((ms = 4500) => {
+    if (manualUntil.current < Date.now() && scrollRef.current) stopGlide(scrollRef.current);
     manualUntil.current = Date.now() + ms;
-    const viewport = scrollRef.current;
-    const target = activeLine(viewport);
-    if (viewport && target) {
-      const centre = viewport.clientHeight / 2;
-      const lineCentre = target.offsetTop - viewport.scrollTop + target.clientHeight / 2;
-      if (Math.abs(lineCentre - centre) < 60) return; // already centred — nothing to follow back to
-    }
     setFollowing(false);
   }, []);
   const follow = useCallback(() => {
@@ -171,8 +182,8 @@ export function Lyrics({ track }: { track: TrackRef }) {
     // Recenter on the active line right now, not on the next line change.
     const viewport = scrollRef.current;
     const target = activeLine(viewport);
-    if (viewport && target) centreOn(viewport, target, !prefersReducedMotion());
-  }, []);
+    if (viewport && target) centreOn(viewport, target, !reduced);
+  }, [reduced]);
   useEffect(() => {
     if (!lines.length) return;
     let frame = 0;
@@ -200,6 +211,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
       releasing = [];
     };
     let clock: LyricsClock | undefined;
+    let wasPaused = false;
     let lastOffset: number | undefined;
     // A line sung before the lyric font loaded was timed against the fallback
     // font's letters: once it loads, kern again and time that line afresh.
@@ -220,6 +232,11 @@ export function Lyrics({ track }: { track: TrackRef }) {
       const nudged = lastOffset !== undefined && lastOffset !== offsetRef.current;
       lastOffset = offsetRef.current;
       const explicit = clock !== undefined && clock.revision !== seekRevision;
+      if (clock && !playing && !explicit && !nudged && !refit && clock.position === positionNow() && wasPaused) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      wasPaused = !playing;
       const smooth = nextLyricsPosition(positionNow(), time, clock, playing, seekRevision);
       clock = { position: smooth, time, revision: seekRevision };
       const position = smooth - offsetRef.current;
@@ -272,7 +289,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
           const target = elements[Math.max(0, next)];
           if (wordTimes.length && next >= 0 && target) {
             lingering = lingering.filter((l) => l.el !== target);
-            sung = new SungLine(target, wordTimes, prefersReducedMotion(), after, english);
+            sung = new SungLine(target, wordTimes, reduced, after, english);
             sungEl = target;
             sungWords = wordTimes;
             sungAfter = after;
@@ -280,7 +297,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
           }
           if (target && Date.now() > manualUntil.current) {
             // First position set snaps; subsequent line changes glide.
-            const instant = prefersReducedMotion() || activeWasInitial;
+            const instant = reduced || activeWasInitial;
             centreOn(viewport, target, !instant);
             setFollowing(true);
           }
@@ -288,7 +305,6 @@ export function Lyrics({ track }: { track: TrackRef }) {
       }
       if (refit) {
         refit = false;
-        const reduced = prefersReducedMotion();
         // only lines whose letters a font actually moved: an icon font loading changes nothing here
         if (sung && sungEl && sung.moved()) sung = new SungLine(sungEl, sungWords, reduced, sungAfter, english);
         for (const l of lingering) if (l.line.moved()) l.line = new SungLine(l.el, l.words, reduced, l.after, english);
@@ -324,16 +340,16 @@ export function Lyrics({ track }: { track: TrackRef }) {
       cutReleasing();
       window.removeEventListener('resize', onResize);
     };
-  }, [lines]);
+  }, [lines, reduced]);
 
   const credit = lyrics.source && <footer className="lyrics-credit">Lyrics from {SOURCE_NAMES[lyrics.source]}</footer>;
 
   if (!raw?.trim()) {
-    // Still looking: an empty pane, not a "no lyrics" that flips a moment later.
+    // Delay the label so a cache hit never flashes a loading message.
     if (lyrics.loading) {
       return (
         <>
-          <div className="lyrics-empty" aria-busy="true" />
+          <div className="lyrics-empty lyrics-loading" role="status" aria-busy="true">Finding lyrics…</div>
           <LyricsTools lyrics={lyrics} synced={false} />
         </>
       );
@@ -364,7 +380,6 @@ export function Lyrics({ track }: { track: TrackRef }) {
         aria-label={wordTimed ? 'Synced lyrics, word by word' : 'Synced lyrics'}
         tabIndex={0}
         onWheel={() => unpause()}
-        onPointerDown={() => unpause(6000)}
         onTouchMove={() => unpause(6000)}
         onKeyDown={(e) => {
           const el = scrollRef.current;
@@ -387,7 +402,14 @@ export function Lyrics({ track }: { track: TrackRef }) {
             className={line.words ? 'wt' : undefined}
             tabIndex={-1}
             title={`Jump to ${formatTime(Math.max(0, line.time + lyrics.offsetMs))}`}
-            onClick={() => session.seek(line.time + lyrics.offsetMs)}
+            onClick={(event) => {
+              manualUntil.current = 0;
+              setFollowing(true);
+              session.seek(line.time + lyrics.offsetMs);
+              // A click on the current line also returns from manual reading.
+              const viewport = scrollRef.current;
+              if (viewport) centreOn(viewport, event.currentTarget, false);
+            }}
           >
             {line.words ? (
               <>

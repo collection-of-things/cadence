@@ -360,8 +360,13 @@ const JUMP_MS = 250;
 const MAX_NUDGE = 0.25;
 const NUDGE_PER_MS = 1 / 400;
 const RELEASE_MS = 600;
-/** The line's colour change, when motion.css's --t-lyric can't be read. */
-const FADE_MS = 810;
+// Production CSS can turn 810ms into .81s. WAAPI always needs milliseconds.
+export function lyricDurationMs(value: string): number {
+  const time = value.trim();
+  const amount = parseFloat(time);
+  if (!Number.isFinite(amount) || amount < 0) return 810;
+  return time.endsWith('ms') ? amount : time.endsWith('s') ? amount * 1000 : 810;
+}
 /** The edge's width, and how far a lit letter reaches past its box, in em when lyrics.css doesn't say. */
 const EDGE_EM = 0.45;
 const BLEED_EM = 0.1;
@@ -769,7 +774,7 @@ export class SungLine {
     });
     // The bright copy fades on the line's own colour change (--t-lyric),
     // while the words beneath follow the line's colour: one dim, not two.
-    const fade = parseFloat(getComputedStyle(el).getPropertyValue('--t-lyric')) || FADE_MS;
+    const fade = lyricDurationMs(getComputedStyle(el).getPropertyValue('--t-lyric'));
     el.classList.add('leaving');
     this.filling.forEach((u) => out.push(u.animate([{ opacity: 1 }, { opacity: 0 }], { ...opts, duration: fade, pseudoElement: '::after' })));
     setTimeout(() => {

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { pairKern } from '../components/kern';
-import { CONSONANT_MS, holdWeight, isVowel, letterSweeps, looksEnglish, silentEWord, opensPhrase, ordered, soundOf, sungGroups, swellPoses, vowelRuns } from '../components/wordSync';
+import { CONSONANT_MS, holdWeight, isVowel, letterSweeps, lyricDurationMs, looksEnglish, silentEWord, opensPhrase, ordered, soundOf, sungGroups, swellPoses, vowelRuns } from '../components/wordSync';
 
 const w = (text: string, start: number, end: number) => ({ text, start, end });
+
+it('uses the same glide and fade duration after CSS minification', () => {
+  expect(lyricDurationMs('810ms')).toBe(810);
+  expect(lyricDurationMs(' .81s ')).toBe(810);
+  expect(lyricDurationMs('0s')).toBe(0);
+  expect(lyricDurationMs('')).toBe(810);
+});
 
 describe('sungGroups', () => {
   it('keeps syllables of one word together and carries the space after it', () => {

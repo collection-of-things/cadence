@@ -91,6 +91,10 @@
   .npf-art img.is-swap, .pb-open.is-swap { opacity: 0; }
 }
 
+/* A local/cache hit resolves before the label appears. */
+.lyrics-loading { opacity: 0; animation: lyrics-appear 160ms ease-out 350ms forwards; }
+@keyframes lyrics-appear { to { opacity: 1; } }
+
 /* the sung line brightens as the lyrics advance */
 .lyrics-scroll p { transition: color var(--t-lyric) var(--spring-lyric); }
 .lyrics-scroll p .lyric-bg { transition: opacity var(--t-lyric) var(--spring-lyric); }
