@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import {
   AppleMusicCatalog,
   resourceToEntry,
@@ -214,6 +215,31 @@ describe("AppleMusicCatalog", () => {
     expect(kinds).toContain("album");
     const songs = page.sections.find((s) => s.id === "search-songs");
     expect(songs?.entries[0]?.kind === "song" && songs.entries[0].track.durationMs).toBe(369629);
+  });
+
+  it("keeps an artist's leading genre, to tell same-named artists apart", () => {
+    const e = resourceToEntry({ id: "112018", type: "artists", attributes: { name: "Nirvana", genreNames: ["Alternative", "Rock"] } });
+    expect(e?.kind === "artist" && e.artist.genre).toBe("Alternative");
+  });
+
+  it("leads search with Apple's top results and asks for them only on unfiltered searches", async () => {
+    const { catalog, calls } = makeCatalog({
+      "/v1/catalog/us/search": {
+        results: {
+          top: { data: [catalogSong] },
+          songs: { data: [catalogSong] },
+        },
+      },
+    });
+    const page = await catalog.query({ kind: "search", text: "get lucky" });
+    expect(page.sections[0]?.id).toBe(SEARCH_TOP_SECTION_ID);
+    expect(page.sections.filter((s) => s.id === SEARCH_TOP_SECTION_ID)).toHaveLength(1);
+    expect(page.sections.some((s) => s.title === "top")).toBe(false);
+    const paramsOf = (i: number) => calls[i]?.params as Record<string, unknown> | undefined;
+    expect(paramsOf(0)?.with).toBe("topResults");
+
+    await catalog.query({ kind: "search", text: "get lucky", types: ["song"] });
+    expect(paramsOf(1)?.with).toBeUndefined();
   });
 
   it("fetches library playlist tracks via the /tracks sub-endpoint", async () => {

@@ -84,12 +84,10 @@ async function makeSession(initial: PlaybackSnapshot) {
 }
 
 describe('catalog search handoff', () => {
-  it('the top bar search carries the typed query into the search location', () => {
-    const openSearch = topBarSource.match(/const openSearch = \(query: string\) => \{([\s\S]*?)\n  \};/);
-    expect(openSearch).not.toBeNull();
-    const nav = openSearch![1]!.match(/onNavigate\(\{ page: 'search'[^;]*\}\)/);
-    expect(nav).not.toBeNull();
-    expect(nav![0]).toContain('query');
+  it('See all carries the typed query into the search location', () => {
+    const take = topBarSource.match(/const take = \(row: PanelRow, play = false\) => \{([\s\S]*?)\n  \};/);
+    expect(take).not.toBeNull();
+    expect(take![1]).toMatch(/onNavigate\(\{ page: 'search', query: text\.trim\(\) \}\)/);
   });
 
   it('search locations are distinct by query, so resubmits still navigate', () => {
@@ -99,19 +97,17 @@ describe('catalog search handoff', () => {
     expect(sameLocation({ page: 'search', query: 'a' }, { page: 'search', query: 'b' })).toBe(false);
   });
 
-  it('ProviderSearchView opens with the carried query in the field and submitted', () => {
-    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
-    const html = renderToStaticMarkup(<ProviderSearchView nav={nav} query="midnight sun" />);
-    expect(html).toContain('value="midnight sun"');
-    // The empty-state prompt only renders when nothing was submitted.
-    expect(html).not.toContain('Search the catalog');
+  it('ProviderSearchView adopts the carried query, and clears it when the location has none (Back, blank Search)', () => {
+    // No DOM harness in this suite (environment: 'node'), so the adopt
+    // effect is asserted on source: every new query or nonce sets the field,
+    // an absent one to ''.
+    const effect = viewsSource.match(/useEffect\(\(\) => \{\s*setSearchQuery\(query \?\? ''\);[\s\S]*?\}, \[query, nonce\]\)/);
+    expect(effect).not.toBeNull();
   });
 
-  it('clears the field when the location query goes absent (Back, blank Search)', () => {
-    // No DOM harness in this suite (environment: 'node'), so the adopt
-    // effect is asserted on source: an absent query must reset text to ''.
-    const effect = viewsSource.match(/useEffect\(\(\) => \{\s*const q = query \?\? '';\s*setText\(q\);\s*setDebounced\(q\.trim\(\)\);\s*\}, \[query, nonce\]\)/);
-    expect(effect).not.toBeNull();
+  it('ProviderSearchView renders without a browser (server snapshot for every store)', () => {
+    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
+    expect(() => renderToStaticMarkup(<ProviderSearchView nav={nav} query="midnight sun" />)).not.toThrow();
   });
 
   it('repeat submissions of the same query still reach the view via a nonce', () => {

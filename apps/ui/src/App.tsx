@@ -234,6 +234,8 @@ export function App() {
           onBack={goBack}
           onForward={goForward}
           onNavigate={navigate}
+          nav={catalogNav}
+          onSearchPage={location.page === 'search' && isApple}
           settingsOpen={location.page === 'settings'}
           sidebarOpen={sidebar.open}
           onToggleSidebar={sidebar.toggle}

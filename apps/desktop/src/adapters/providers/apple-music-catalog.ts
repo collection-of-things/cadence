@@ -7,8 +7,10 @@
  * music.apple.com page (MusicKit's own developer token + user token).
  */
 
+import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import type {
   CatalogEntry,
+  CatalogEntryKind,
   CatalogPage,
   CatalogRequest,
   CatalogSection,
@@ -192,6 +194,7 @@ export function resourceToEntry(r: AmResource): CatalogEntry | null {
         provider: "apple",
         name: a.name ?? "Unknown artist",
         ...(aw ? { artwork: aw } : {}),
+        ...(a.genreNames?.[0] ? { genre: a.genreNames[0] } : {}),
       },
     };
   }
@@ -465,6 +468,8 @@ function offsetFromNext(next: unknown): number | undefined {
   return m ? parseInt(m[1] ?? "0", 10) : undefined;
 }
 
+const ALL_SEARCH_TYPES: CatalogEntryKind[] = ["song", "album", "playlist", "artist", "station"];
+
 const TYPE_PARAM: Record<string, string> = {
   song: "songs",
   album: "albums",
@@ -521,7 +526,7 @@ export class AppleMusicCatalog {
 
   private async search(req: Extract<CatalogRequest, { kind: "search" }>): Promise<CatalogPage> {
     const sf = await this.sf();
-    const types = (req.types ?? ["song", "album", "playlist", "artist", "station"])
+    const types = (req.types ?? ALL_SEARCH_TYPES)
       .map((t) => TYPE_PARAM[t])
       .filter(Boolean)
       .join(",");
@@ -531,6 +536,10 @@ export class AppleMusicCatalog {
       limit: req.limit ?? 10,
     };
     if (req.offset) params.offset = req.offset;
+    // An unfiltered first page also asks for Apple's own cross-type ranking,
+    // which the UI blends into its relevance order.
+    const wantsTop = !req.types && !req.offset;
+    if (wantsTop) params.with = "topResults";
     const res = (await this.amp(`/v1/catalog/${sf}/search`, params)) as {
       results?: Record<string, PagedBlock>;
     };
@@ -544,7 +553,10 @@ export class AppleMusicCatalog {
     };
     const sections: CatalogSection[] = [];
     let nextOffset: number | undefined;
+    const top = wantsTop ? entriesOf(res.results?.top?.data) : [];
+    if (top.length) sections.push({ id: SEARCH_TOP_SECTION_ID, title: "Top Results", entries: top });
     for (const [key, block] of Object.entries(res.results ?? {})) {
+      if (key === "top") continue;
       const entries = entriesOf(block.data);
       if (!entries.length) continue;
       sections.push({ id: `search-${key}`, title: titles[key] ?? key, entries });

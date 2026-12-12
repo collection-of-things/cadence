@@ -3,15 +3,15 @@
  * full treatment today; other platforms slot in behind the same CatalogPage.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CatalogArtist, CatalogContainer, CatalogEntry, CatalogRequest } from '@cadence/protocol';
 import { api, session } from '../../session';
 import { formatTime } from '../../format';
 import { useUi } from '../../hooks';
-import { ClockIcon, NoteIcon, PlayIcon, SearchIcon, ShuffleIcon, SongIcon } from '../../icons';
+import { ClockIcon, NoteIcon, PlayIcon, ShuffleIcon, SongIcon } from '../../icons';
 import { cleanIpcError } from '../../ipcError';
 import { useCoverTheme } from '../../pageTint';
-import { playNeedsSignIn, routeForPlatform, routeLabel, routeState } from '../../routes';
+import { playNeedsSignIn, routeForPlatform, routeState } from '../../routes';
 import { targetForContainer } from '../../catalogActions';
 import { AddGlyph, useJustAdded } from '../AddGlyph';
 import { LibraryButton } from '../LibraryButton';
@@ -30,6 +30,9 @@ import {
   type CatalogNav,
 } from './catalog';
 import './provider.css';
+import { SearchPage } from '../search/SearchPage';
+import { useInstantSearch } from '../../search/instantSearch';
+import { focusSearchField, setSearchQuery, useSearchQuery } from '../../search/query';
 
 interface ProviderViewProps {
   nav: CatalogNav;
@@ -154,58 +157,21 @@ export function ProviderLibraryView({ nav }: ProviderViewProps) {
   );
 }
 
-/** Catalog search: grouped results across songs, albums, artists, playlists. */
+/**
+ * Catalog search results, ordered by relevance. The top bar's field drives
+ * the query as you type; a location's own query (See all, Back) is adopted
+ * when it arrives, and an absent one clears the field (blank Search).
+ */
 export function ProviderSearchView({ nav, query, nonce }: ProviderViewProps & { query?: string | undefined; nonce?: number | undefined }) {
   const platform = useUi((s) => s.platform);
   const route = routeForPlatform(platform);
-  const [text, setText] = useState(query ?? '');
-  const [debounced, setDebounced] = useState(text);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // The top bar carries its query in the search location; adopt it. A new
-  // submission (new query or nonce) applies immediately: an explicit submit
-  // shouldn't wait out the typing debounce. An absent query clears the field
-  // (Back, blank Search).
   useEffect(() => {
-    const q = query ?? '';
-    setText(q);
-    setDebounced(q.trim());
+    setSearchQuery(query ?? '');
+    focusSearchField();
   }, [query, nonce]);
-
-  useEffect(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setDebounced(text.trim()), 300);
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [text]);
-
-  const request: CatalogRequest | null = debounced ? { kind: 'search', text: debounced, limit: 10 } : null;
-  // nonce in deps: resubmitting an unchanged query must retry the fetch.
-  // The serialized request is identical, so it alone wouldn't refetch.
-  const { page, error, loading } = useCatalogPage(route, request, [nonce]);
-
-  return (
-    <ProviderPageFrame title="Search">
-        <div className="src-field catalog-search-field">
-          <SearchIcon size={16} />
-          <input
-            type="search"
-            placeholder={route ? `Search ${routeLabel(route)}` : 'Search'}
-            aria-label="Search the streaming catalog"
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.currentTarget.value)}
-          />
-        </div>
-        {loading && <CatalogSkeleton label="Searching" />}
-        {!loading && error && <EmptyState title="Search failed" body={error} alert />}
-        {!loading && !error && page && <CatalogPageView page={page} nav={nav} />}
-        {!loading && !error && !page && !debounced && (
-          <EmptyState title="Search the catalog" body="Songs, albums, artists, playlists and radio." />
-        )}
-    </ProviderPageFrame>
-  );
+  const text = useSearchQuery();
+  const results = useInstantSearch(route, text);
+  return <SearchPage route={route} text={text} results={results} nav={nav} />;
 }
 
 /** Album or playlist detail, driven by the catalog and laid out like AlbumView. */

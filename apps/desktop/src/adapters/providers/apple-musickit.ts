@@ -23,6 +23,7 @@ import type {
   RouteCapabilities,
   TrackRef,
 } from "@cadence/protocol";
+import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import { ProviderViewAdapter } from "./provider-adapter-base.js";
 import { ProviderEvalTimeout, ProviderSession } from "./provider-session.js";
 import { musickitInjectScript } from "./inject/musickit-controller.js";
@@ -304,6 +305,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     });
     const tracks: TrackRef[] = [];
     for (const section of page.sections) {
+      // Top results repeat entries from the typed sections.
+      if (section.id === SEARCH_TOP_SECTION_ID) continue;
       for (const entry of section.entries) {
         if (entry.kind === "song") tracks.push(entry.track);
       }

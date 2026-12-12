@@ -102,7 +102,7 @@ function cardOf(entry: CardEntry, nav: CatalogNav): { key: string; title: string
     }
     case 'artist': {
       const { artist } = entry;
-      return { key: `artist:${artist.id}`, title: artist.name, art: artist.artwork, label: `Open ${artist.name}`, onOpen: () => nav.openArtist(artist) };
+      return { key: `artist:${artist.id}`, title: artist.name, sub: artist.genre, art: artist.artwork, label: `Open ${artist.name}`, onOpen: () => nav.openArtist(artist) };
     }
     case 'station': {
       const { station } = entry;
