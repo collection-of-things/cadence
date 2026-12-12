@@ -121,6 +121,18 @@ describe('catalog search handoff', () => {
     expect(() => renderToStaticMarkup(<ProviderSearchView nav={nav} query="midnight sun" />)).not.toThrow();
   });
 
+  it('restores the last live search on Back and Forward without adding a visit per edit', () => {
+    const first = visit({ page: 'search', query: 'Massive Attack' });
+    const edited = historyReducer(first, { kind: 'editSearch', query: 'Björk' });
+    expect(edited.back).toEqual(first.back);
+    const left = historyReducer(edited, { kind: 'navigate', to: { page: 'browse' } });
+    const returned = historyReducer(left, { kind: 'back' });
+    expect(returned.location).toEqual({ ...first.location, query: 'Björk' });
+    const cleared = historyReducer(returned, { kind: 'editSearch', query: '' });
+    const home = historyReducer(cleared, { kind: 'back' });
+    expect(historyReducer(home, { kind: 'forward' }).location).toEqual({ ...first.location, query: '' });
+  });
+
   it('repeat submissions of the same query still reach the view via a nonce', () => {
     // sameLocation dedupes on query alone, so every search submission gets a
     // fresh nonce: the view resets its field even when the query is unchanged.

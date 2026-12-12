@@ -167,8 +167,8 @@ export function ProviderSearchView({ nav, query, nonce }: ProviderViewProps & { 
   const route = routeForPlatform(platform);
   useEffect(() => {
     setSearchQuery(query ?? '');
-    focusSearchField();
   }, [query, nonce]);
+  useEffect(() => focusSearchField(), [nonce]);
   const text = useSearchQuery();
   const results = useInstantSearch(route, text);
   return <SearchPage route={route} text={text} results={results} nav={nav} />;

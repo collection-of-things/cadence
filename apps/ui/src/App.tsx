@@ -53,7 +53,7 @@ export function App() {
   const platform = useUi((s) => s.platform);
   const expanded = useUi((s) => s.nowPlayingExpanded && s.snapshot.current !== null);
   const track = useUi((s) => s.snapshot.current?.track);
-  const { location, canGoBack, canGoForward, navigate, goBack, goForward } = useNavigation();
+  const { location, canGoBack, canGoForward, navigate, editSearch, goBack, goForward } = useNavigation();
   const palette = useUi((s) => s.palette);
   const pageTint = usePageTint();
   const hasTrack = useUi((s) => s.snapshot.current !== null);
@@ -107,7 +107,11 @@ export function App() {
     // Buttons never take focus on mousedown, so Space stays play/pause.
     const onDown = (e: MouseEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el?.closest?.('button')) e.preventDefault();
+      if (!el?.closest?.('button')) return;
+      // Preventing default also suppresses the blur that closes search.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest('.topbar-search') && !el.closest('.topbar-search')) active.blur();
+      e.preventDefault();
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -235,6 +239,7 @@ export function App() {
           onForward={goForward}
           onNavigate={navigate}
           nav={catalogNav}
+          onEditSearch={editSearch}
           onSearchPage={location.page === 'search' && isApple}
           settingsOpen={location.page === 'settings'}
           sidebarOpen={sidebar.open}

@@ -22,6 +22,7 @@ interface TopBarProps {
   nav: CatalogNav;
   /** True on the full results page, which the field then drives directly. */
   onSearchPage: boolean;
+  onEditSearch(query: string): void;
   /** True while the Settings page is showing; the gear then leads back out. */
   settingsOpen: boolean;
   sidebarOpen: boolean;
@@ -40,7 +41,7 @@ const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('
  * page itself when the full results page is showing. Local files keep the
  * submit-to-library search.
  */
-export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate, nav, onSearchPage, settingsOpen, sidebarOpen, onToggleSidebar }: TopBarProps) {
+export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate, nav, onSearchPage, onEditSearch, settingsOpen, sidebarOpen, onToggleSidebar }: TopBarProps) {
   const platform = useUi((s) => s.platform);
   const isApple = platform === 'apple';
   const route = isApple ? routeForPlatform(platform) : null;
@@ -83,6 +84,11 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
     if (focusRequests) inputRef.current?.focus();
   }, [focusRequests]);
 
+  const editQuery = (next: string) => {
+    setSearchQuery(next);
+    if (onSearchPage) onEditSearch(next);
+  };
+
   const close = () => {
     setDismissed(true);
     inputRef.current?.blur();
@@ -101,7 +107,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
       event.preventDefault();
       if (panelOpen && text) setDismissed(true);
       else {
-        setSearchQuery('');
+        editQuery('');
         inputRef.current?.blur();
       }
       return;
@@ -209,7 +215,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
           onChange={(e) => {
             const next = e.currentTarget.value;
             if (!route) return setLocalText(next);
-            setSearchQuery(next);
+            editQuery(next);
             setDismissed(false);
           }}
           onFocus={() => {
@@ -228,7 +234,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
               setDismissed(false);
-              if (route) setSearchQuery('');
+              if (route) editQuery('');
               else setLocalText('');
               inputRef.current?.focus();
             }}
