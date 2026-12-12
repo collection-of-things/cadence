@@ -9,7 +9,7 @@ import { session } from '../session';
 import { formatTime } from '../format';
 import { useTrackLyrics, type TrackLyrics } from './useTrackLyrics';
 
-const SOURCE_NAMES: Record<LyricsSource, string> = { 'apple-music': 'Apple Music', lrclib: 'LRCLIB' };
+const SOURCE_NAMES: Record<LyricsSource, string> = { 'apple-music': 'Apple Music', lrclib: 'LRCLIB', netease: 'NetEase Cloud Music' };
 
 /** Where a line glide is right now, so the next one carries on from it. */
 function glideOffset(el: HTMLElement): number {

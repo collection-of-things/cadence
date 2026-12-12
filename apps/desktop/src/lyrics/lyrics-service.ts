@@ -4,11 +4,13 @@
  * between equals the route's own provider wins, because Apple Music's
  * lyrics are timed to the exact recording being played. LRCLIB fills the
  * gaps: routes without lyrics of their own, catalog misses, and songs the
- * provider has only line timing or plain text for.
+ * provider has only line timing or plain text for. NetEase is asked last,
+ * only while nothing word-timed has turned up.
  */
 
 import type { LyricLine, LyricsRequest, LyricsResult } from "@cadence/protocol";
 import { parseLyricsfile } from "./lyricsfile.js";
+import { fromLyricResponse, lyricUrl, searchUrl, songsFrom } from "./netease.js";
 
 /** The route's own lyrics: raw LRC or plain text, plus word timing when it has it. */
 export type ProviderLyrics = (
@@ -26,7 +28,7 @@ export interface LyricsServiceDeps {
 }
 
 const LRCLIB = "https://lrclib.net/api";
-const LRCLIB_TIMEOUT_MS = 8_000;
+const LOOKUP_TIMEOUT_MS = 8_000;
 /** LRCLIB's own lookup tolerance; a wider gap is usually another edit of the song. */
 const DURATION_SLACK_S = 3;
 const CACHE_LIMIT = 300;
@@ -83,17 +85,26 @@ function artistNames(artists: string[]): string[] {
 }
 
 /**
+ * How far a catalog entry's length is from the request's, in seconds, or
+ * null when it is another song, another artist or another edit.
+ */
+export function matchGap(req: LyricsRequest, title: string, artists: string[], durationS: number | undefined): number | null {
+  if (normalizeTitle(title) !== normalizeTitle(req.title)) return null;
+  const wanted = artistNames(req.artists);
+  const got = artistNames(artists);
+  if (wanted.length && !wanted.some((w) => got.some((g) => g === w || g.includes(w) || w.includes(g)))) return null;
+  const gap = typeof durationS === "number" && req.durationMs > 0 ? Math.abs(durationS - req.durationMs / 1000) : 0;
+  return gap > DURATION_SLACK_S ? null : gap;
+}
+
+/**
  * How well an LRCLIB record matches the request, or null when it is the
  * wrong song. Synced text and a closer duration score higher.
  */
 export function scoreRecord(req: LyricsRequest, rec: LrclibRecord): number | null {
   if (!rec.syncedLyrics?.trim() && !rec.plainLyrics?.trim() && !rec.instrumental) return null;
-  if (normalizeTitle(rec.trackName ?? "") !== normalizeTitle(req.title)) return null;
-  const wanted = artistNames(req.artists);
-  const got = artistNames([rec.artistName ?? ""]);
-  if (wanted.length && !wanted.some((w) => got.some((g) => g === w || g.includes(w) || w.includes(g)))) return null;
-  const gap = typeof rec.duration === "number" && req.durationMs > 0 ? Math.abs(rec.duration - req.durationMs / 1000) : 0;
-  if (gap > DURATION_SLACK_S) return null;
+  const gap = matchGap(req, rec.trackName ?? "", [rec.artistName ?? ""], rec.duration);
+  if (gap === null) return null;
   let score = 10 - gap;
   if (rec.syncedLyrics?.trim()) score += 20;
   if (rec.hasWordSync && rec.lyricsfile) score += 10;
@@ -156,7 +167,14 @@ export class LyricsService {
       return null;
     });
     // On a tie the provider's lyrics are for this exact recording.
-    return rank(open) > rank(own) ? open : own;
+    const best = rank(open) > rank(own) ? open : own;
+    if (rank(best) === 3 || best?.instrumental) return best;
+    const netease = await this.fromNetease(req).catch((e: unknown) => {
+      markFailed();
+      this.deps.log?.(`NetEase lookup failed: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    });
+    return rank(netease) > rank(best) ? netease : best;
   }
 
   private async fromProvider(req: LyricsRequest): Promise<LyricsResult | null> {
@@ -214,14 +232,31 @@ export class LyricsService {
     return result();
   }
 
+  /** NetEase's lyrics for its closest match to the request. */
+  private async fromNetease(req: LyricsRequest): Promise<LyricsResult | null> {
+    const artist = req.artists[0] ?? "";
+    if (!req.title.trim() || !artist.trim()) return null;
+    const songs = songsFrom(await this.json(searchUrl(`${normalizeTitle(req.title)} ${artist}`)));
+    let best: { gap: number; id: number } | undefined;
+    for (const song of songs) {
+      const gap = matchGap(req, song.name, (song.artists ?? []).map((a) => a.name), song.duration === undefined ? undefined : song.duration / 1000);
+      if (gap !== null && (!best || gap < best.gap)) best = { gap, id: song.id };
+    }
+    return best ? fromLyricResponse(await this.json(lyricUrl(best.id))) : null;
+  }
+
   /** One LRCLIB call. Null on 404; throws LookupFailed when unreachable. */
-  private async lrclib<T>(path: string, params: Record<string, string>): Promise<T | null> {
-    const url = `${LRCLIB}/${path}?${new URLSearchParams(params).toString()}`;
+  private lrclib<T>(path: string, params: Record<string, string>): Promise<T | null> {
+    return this.json<T>(`${LRCLIB}/${path}?${new URLSearchParams(params).toString()}`);
+  }
+
+  /** One JSON GET. Null on 404; throws LookupFailed when unreachable. */
+  private async json<T>(url: string): Promise<T | null> {
     let res: Response;
     try {
       res = await this.deps.fetch(url, {
         headers: { "User-Agent": this.deps.userAgent, Accept: "application/json" },
-        signal: AbortSignal.timeout(LRCLIB_TIMEOUT_MS),
+        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
       });
     } catch (e) {
       throw new LookupFailed(e instanceof Error ? e.message : String(e));

@@ -1,7 +1,7 @@
 import type { RouteId } from "./index.js";
 
 /** Where a set of lyrics came from, shown to the listener as credit. */
-export type LyricsSource = "apple-music" | "lrclib";
+export type LyricsSource = "apple-music" | "lrclib" | "netease";
 
 /** What a lyrics lookup needs to know about a track. */
 export interface LyricsRequest {

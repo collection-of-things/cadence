@@ -182,6 +182,55 @@ describe("LyricsService", () => {
     expect(calls.length).toBeGreaterThan(before);
   });
 
+  const neteaseSong = (over: Record<string, unknown> = {}) => ({
+    id: 7,
+    name: "Blinding Lights",
+    artists: [{ name: "The Weeknd" }],
+    duration: 200_045,
+    ...over,
+  });
+  const NETEASE_LYRIC = {
+    lrc: { lyric: "[00:27.24]I've been tryna call" },
+    yrc: { lyric: "[27360,1290](27360,240,0)I've (27600,90,0)been (27690,360,0)tryna (28050,600,0)call" },
+  };
+
+  it("asks NetEase for word timing when LRCLIB has only line timing", async () => {
+    const { fetch, calls } = fakeFetch({
+      get: record(),
+      "search/get": { result: { songs: [neteaseSong({ id: 1, duration: 260_000 }), neteaseSong()] } },
+      "song/lyric/v1": NETEASE_LYRIC,
+    });
+    const svc = new LyricsService({ fetch, userAgent: "t" });
+    const got = await svc.find(request());
+    expect(got).toMatchObject({ source: "netease", synced: true, text: "[00:27.24]I've been tryna call" });
+    expect(got?.lines?.[0]?.words.map((w) => w.text)).toEqual(["I've ", "been ", "tryna ", "call"]);
+    // The 260 s song is another edit; the lyrics asked for are the 200 s one's.
+    expect(calls.at(-1)).toContain("id=7");
+  });
+
+  it("does not ask NetEase once LRCLIB has word timing", async () => {
+    const { fetch, calls } = fakeFetch({ get: record({ hasWordSync: true, lyricsfile: LYRICSFILE }) });
+    await new LyricsService({ fetch, userAgent: "t" }).find(request());
+    expect(calls.some((c) => c.startsWith("/api/search/get"))).toBe(false);
+  });
+
+  it("keeps LRCLIB's lyrics when NetEase matches another song or has less", async () => {
+    const other = fakeFetch({ get: record(), "search/get": { result: { songs: [neteaseSong({ name: "Blinding Lights (Remix)", artists: [{ name: "DJ" }] })] } } });
+    expect(await new LyricsService({ fetch: other.fetch, userAgent: "t" }).find(request())).toMatchObject({ source: "lrclib" });
+    const plain = fakeFetch({ get: record(), "search/get": { result: { songs: [neteaseSong()] } }, "song/lyric/v1": { lrc: { lyric: "Just text" } } });
+    expect(await new LyricsService({ fetch: plain.fetch, userAgent: "t" }).find(request())).toMatchObject({ source: "lrclib" });
+  });
+
+  it("keeps LRCLIB's lyrics when NetEase cannot be reached, and retries later", async () => {
+    const routes: Routes = { get: record(), "search/get": new TypeError("fetch failed") };
+    const { fetch, calls } = fakeFetch(routes);
+    const svc = new LyricsService({ fetch, userAgent: "t" });
+    expect(await svc.find(request())).toMatchObject({ source: "lrclib", synced: true });
+    const before = calls.length;
+    await svc.find(request());
+    expect(calls.length).toBeGreaterThan(before);
+  });
+
   it("names itself to LRCLIB", async () => {
     const { fetch } = fakeFetch({ get: record() });
     const svc = new LyricsService({ fetch, userAgent: "Cadence/9" });
