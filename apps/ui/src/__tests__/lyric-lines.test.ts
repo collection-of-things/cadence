@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromTimed, parseLyrics } from '../components/lyricLines';
+import { fromTimed, parseLyrics, stepLine } from '../components/lyricLines';
 
 describe('parseLyrics', () => {
   it('reads plain LRC as line timing', () => {
@@ -67,5 +67,19 @@ describe('fromTimed', () => {
         bg: [{ start: 5000, end: 6000, text: '(here)' }],
       },
     ]);
+  });
+});
+
+describe('stepLine', () => {
+  it('takes lines one a frame while playing on, so two that start together are both sung', () => {
+    // lines 3 and 4 start at the same time: from 2, the next frame shows 3, then 4
+    expect(stepLine(4, 2, true, false)).toBe(3);
+    expect(stepLine(4, 3, true, false)).toBe(4);
+  });
+  it('goes straight there on a seek, when paused, or for the first line', () => {
+    expect(stepLine(9, 2, true, true)).toBe(9);
+    expect(stepLine(9, 2, false, false)).toBe(9);
+    expect(stepLine(5, -2, true, false)).toBe(5);
+    expect(stepLine(1, 4, true, false)).toBe(1);
   });
 });

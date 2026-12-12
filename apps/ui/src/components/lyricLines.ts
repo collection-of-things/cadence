@@ -76,3 +76,14 @@ export function fromTimed(timed: LyricLine[]): Line[] {
     .filter((l) => l.text)
     .sort((a, b) => a.time - b.time);
 }
+
+/**
+ * The line to show next. Playing on, lines are taken one a frame, so two
+ * that start together (a duet, a backing line, a hitch) are each sung and
+ * handed off in turn rather than one being skipped as if seeked past. A seek,
+ * or the first line shown, goes straight there.
+ */
+export function stepLine(target: number, active: number, playing: boolean, jumped: boolean): number {
+  if (!playing || jumped || active < -1 || target <= active + 1) return target;
+  return active + 1;
+}

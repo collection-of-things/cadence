@@ -93,6 +93,7 @@
 
 /* the sung line brightens as the lyrics advance */
 .lyrics-scroll p { transition: color var(--t-lyric) var(--spring-lyric); }
+.lyrics-scroll p .lyric-bg { transition: opacity var(--t-lyric) var(--spring-lyric); }
 
 /* switching service swaps the whole library */
 .platform-fade { transition: opacity var(--t-fade) ease-out; }

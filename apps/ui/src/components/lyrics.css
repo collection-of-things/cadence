@@ -22,38 +22,62 @@
 .lyrics-plain { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-display); font-weight: var(--fw-semibold); }
 /* room past the last line, so it can scroll clear of the bottom fade */
 .lyrics-plain::after { content: ''; display: block; height: 12%; }
-/* Word by word (wordSync.ts): each word is a box that floats up as it's sung, and stays up.
-   The word itself waits at --unsung; ::after is a bright copy a soft-edged
-   mask sweeps across; ::before is its light, drawn once in three white layers
-   (a tight core, a halo, a faint bloom below) so only opacity and transform
-   animate. Held notes split into letters (.ch), which swell one after another.
+/* Word by word (wordSync.ts): words split into letters (.ch) where their
+   script allows (.split), and each letter floats up as the fill reaches it
+   and stays up; the letters still to come wait on the line. A word that
+   can't split moves as one box. The text waits at --unsung; ::after is a
+   bright copy a soft-edged mask sweeps across; ::before is its light, drawn
+   once in white layers (a tight core, a halo, a wider glow, a faint bloom
+   below) so only its opacity animates. Held notes swell letter by letter.
    Each skin sets --sung and --unsung. */
 .lyrics-scroll p .w { transition: color var(--t-lyric) var(--spring-lyric); }
-.lyrics-scroll p .wg, .lyrics-scroll p.wt .held { white-space: nowrap; }
+.lyrics-scroll p .wg, .lyrics-scroll p.wt .split { white-space: nowrap; }
+/* the fill's soft edge: the same width on every letter and word, so it reads
+   as one light passing along the line (wordSync.ts reads it to time letters) */
+.lyrics-scroll p.wt { --lyric-edge: 0.45em; --lyric-bleed: 0.1em; }
 .lyrics-scroll p.sing { text-shadow: none; }
 .lyrics-scroll p.wt.sing .w { color: var(--unsung); }
+/* A line handing off dims as one: its words take the line's own colour,
+   already easing toward the dimmer one, under the bright copy as it fades
+   over the same time (wordSync.ts release). */
+.lyrics-scroll p.wt.sing.leaving .w { color: inherit; transition: none; }
 /* boxes whether or not the line is being sung, so starting or ending a line never reflows it */
-.lyrics-scroll p.wt :is(.w:not(.held), .ch) { position: relative; z-index: 0; display: inline-block; transform-origin: 50% 90%; }
-.lyrics-scroll p.wt .held { display: inline-block; }
-/* lines already sung keep their words up where they floated (REST in wordSync.ts) */
+.lyrics-scroll p.wt :is(.w:not(.split), .ch) { position: relative; z-index: 0; display: inline-block; transform-origin: 50% 90%; }
+.lyrics-scroll p.wt .split { display: inline-block; }
+/* split words are left-to-right scripts: their letter boxes keep that order inside a right-to-left line */
+.lyrics-scroll p.wt .split { direction: ltr; unicode-bidi: isolate; }
+/* the screen-reader copy of a split word stays out of a selection, so copying a line gives each word once */
+.lyrics-scroll p.wt .split > .sr-only { user-select: none; }
+/* lines already sung keep their letters up where they floated (REST in wordSync.ts) */
 @media (prefers-reduced-motion: no-preference) {
-  .lyrics-scroll p.wt.past :is(.w:not(.held), .ch) { transform: translateY(-0.12em); }
+  .lyrics-scroll p.wt.past :is(.w:not(.split), .ch) { transform: translateY(-0.12em); }
 }
-.lyrics-scroll p.sing :is(.w:not(.held), .ch)::before,
-.lyrics-scroll p.sing :is(.w:not(.held), .ch)::after {
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::before,
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::after {
   /* empty alt text: screen readers read the word once, not three times */
   content: attr(data-t) / '';
   position: absolute;
-  inset: 0;
+  /* Reaches past the box on every side, with the text in the same place, so
+     a letter's ink beyond its box (the hook of a j, an f's arm, an accent)
+     lights with it. wordSync.ts times letters by this wider box. */
+  inset: -0.25em calc(-1 * var(--lyric-bleed));
+  padding: 0.25em var(--lyric-bleed);
   pointer-events: none;
 }
-/* parked past the right edge until sung */
-.lyrics-scroll p.sing :is(.w:not(.held), .ch)::after {
+/* parked past the right edge until sung (past the left, for right-to-left words) */
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::after {
   color: var(--sung);
-  -webkit-mask: linear-gradient(90deg, #000 45.5%, transparent 54.5%) 100% 0 / 220% 100% no-repeat;
-  mask: linear-gradient(90deg, #000 45.5%, transparent 54.5%) 100% 0 / 220% 100% no-repeat;
+  /* two boxes wide plus the edge: black, the soft edge, then clear */
+  -webkit-mask: linear-gradient(90deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2)) 100% 0 / calc(200% + var(--lyric-edge)) 100% no-repeat;
+  mask: linear-gradient(90deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2)) 100% 0 / calc(200% + var(--lyric-edge)) 100% no-repeat;
 }
-.lyrics-scroll p.sing :is(.w:not(.held), .ch)::before {
+.lyrics-scroll p.sing .w[data-rtl]::after {
+  -webkit-mask-image: linear-gradient(270deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2));
+  mask-image: linear-gradient(270deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2));
+  -webkit-mask-position: 0% 0;
+  mask-position: 0% 0;
+}
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::before {
   z-index: -1;
   color: transparent;
   text-shadow:
@@ -61,12 +85,12 @@
     0 0 0.14em oklch(1 0 0 / 0.7),
     0 0 0.34em oklch(1 0 0 / 0.45),
     0 0.06em 0.8em oklch(1 0 0 / 0.22);
-  transform-origin: 50% 70%;
   opacity: 0;
 }
 /* backing vocals: a smaller row under the lead, filled the same way */
 .lyrics-scroll p .lyric-bg { display: block; margin-top: 0.2em; font-size: 0.66em; font-weight: var(--fw-semibold); }
-.lyrics-scroll p:not(.active) .lyric-bg { opacity: 0.8; }
+/* dims once its line is done: a backing vocal still singing past the handoff stays bright */
+.lyrics-scroll p:not(.active, .sing) .lyric-bg { opacity: 0.8; }
 
 /* who supplied the lyrics: a quiet line after the last one, like a song credit */
 .lyrics-credit { display: block; padding: 20px 0 0; font-family: var(--font-ui); font-size: var(--fs-small); font-weight: var(--fw-semibold); letter-spacing: normal; color: oklch(1 0 0 / 0.42); text-shadow: none; white-space: normal; cursor: default; user-select: none; }

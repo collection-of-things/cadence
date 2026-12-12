@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LyricsSource, TrackRef } from '@cadence/protocol';
-import { fromTimed, parseLyrics, type Line, type Word } from './lyricLines';
-import { GLIDE_ID, sungGroups, SungLine, type SungUnit } from './wordSync';
+import { fromTimed, parseLyrics, stepLine, type Line, type Word } from './lyricLines';
+import { GLIDE_ID, looksEnglish, sungGroups, SungLine, type SungUnit } from './wordSync';
+import { kernLetters } from './kern';
 import { nextLyricsPosition, type LyricsClock } from './lyricsClock';
 import { positionNow, prefersReducedMotion } from '../hooks';
 import { session } from '../session';
@@ -89,18 +90,23 @@ function LyricsTools({ lyrics, synced }: { lyrics: TrackLyrics; synced: boolean 
   );
 }
 
-/** A word as the sung line animates it: a box that can float, with its letters split out when held. */
+/**
+ * A word as the sung line animates it: its letters, each a box that can
+ * float, or one box when its script can't be split. Screen readers get the
+ * word whole rather than letter by letter.
+ */
 function SungWords({ words }: { words: Word[] }) {
   const groups = useMemo(() => sungGroups(words), [words]);
   const unit = (u: SungUnit) =>
     u.letters ? (
-      <span data-w className="w held" key={u.index}>
+      <span data-w className="w split" key={u.index}>
+        <span className="sr-only">{u.body}</span>
         {u.letters.map((ch, j) => (
-          <span data-c data-t={ch} className="ch" key={j}>{ch}</span>
+          <span data-c data-t={ch} className="ch" aria-hidden="true" key={j}>{ch}</span>
         ))}
       </span>
     ) : (
-      <span data-w data-t={u.body} className="w" key={u.index}>{u.body}</span>
+      <span data-w data-t={u.body} data-rtl={u.rtl} data-joined={u.joined} className="w" key={u.index}>{u.body}</span>
     );
   return groups.map((g, i) => {
     const space = g[g.length - 1]!.space;
@@ -141,6 +147,11 @@ export function Lyrics({ track }: { track: TrackRef }) {
     offsetRef.current = lyrics.offsetMs;
   }, [lyrics.offsetMs]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Before the first line is sung, so its letters are timed where they're
+  // drawn. The follow loop below kerns again once the lyric font has loaded.
+  useLayoutEffect(() => {
+    if (scrollRef.current) kernLetters(scrollRef.current);
+  }, [lines]);
   const manualUntil = useRef(0);
   const [following, setFollowing] = useState(true);
   const unpause = useCallback((ms = 4500) => {
@@ -172,21 +183,57 @@ export function Lyrics({ track }: { track: TrackRef }) {
     let sungEl: HTMLElement | undefined;
     let sungEnd = 0;
     // Lines whose words are still being sung after the next line began (overlapping vocals).
-    let lingering: { line: SungLine; el: HTMLElement; end: number }[] = [];
+    // the song's language, voted over all its lines (only English has a silent final e to guess at)
+    const english = looksEnglish(lines.flatMap((l) => [...(l.words ?? []), ...(l.bg ?? [])]));
+    let sungWords: Word[] = [];
+    let sungAfter: number | undefined;
+    let lingering: { line: SungLine; el: HTMLElement; end: number; words: Word[]; after: number | undefined }[] = [];
+    // Lines easing home after they ended: a seek cuts them, so one the seek
+    // makes upcoming again never stays lifted.
+    let releasing: SungLine[] = [];
+    const ease = (line: SungLine) => {
+      line.release(true);
+      releasing = [...releasing.filter((l) => l.releasing), line];
+    };
+    const cutReleasing = () => {
+      releasing.forEach((l) => l.release(false));
+      releasing = [];
+    };
     let clock: LyricsClock | undefined;
+    let lastOffset: number | undefined;
+    // A line sung before the lyric font loaded was timed against the fallback
+    // font's letters: once it loads, kern again and time that line afresh.
+    // Fonts can load more than once: a script's subset arrives the first time
+    // a line needs it.
+    let refit = false;
+    let live = true;
+    const fontsLoaded = () => {
+      if (!live) return;
+      if (scrollRef.current) kernLetters(scrollRef.current);
+      refit = true;
+    };
+    void document.fonts?.ready.then(fontsLoaded);
+    document.fonts?.addEventListener('loadingdone', fontsLoaded);
     const tick = (time: number) => {
       // Smoothed: the raw clock steps back and forth as reports arrive.
       const { playing, seekRevision } = session.runtime.clock;
-      // An explicit seek cuts lines still finishing; only playing through lets them linger.
-      const seeked = clock !== undefined && clock.revision !== seekRevision;
-      if (seeked) {
-        lingering.forEach((l) => l.line.release(false));
-        lingering = [];
-      }
+      const nudged = lastOffset !== undefined && lastOffset !== offsetRef.current;
+      lastOffset = offsetRef.current;
+      const explicit = clock !== undefined && clock.revision !== seekRevision;
       const smooth = nextLyricsPosition(positionNow(), time, clock, playing, seekRevision);
       clock = { position: smooth, time, revision: seekRevision };
       const position = smooth - offsetRef.current;
-      const next = lineAt(lines, position, active);
+      const next = stepLine(lineAt(lines, position, active), active, playing, explicit || nudged);
+      // An explicit seek cuts lines still finishing; only playing through lets
+      // them linger. A timing nudge that moves to another line does too, and
+      // snaps rather than glides; within the line, overlapping lines carry on
+      // and just jump with it.
+      const seeked = explicit || (nudged && next !== active);
+      if (seeked) {
+        lingering.forEach((l) => l.line.release(false));
+        lingering = [];
+        cutReleasing();
+      }
       if (next !== active) {
         const line = lines[next];
         const wordTimes = line?.words ? [...line.words, ...(line.bg ?? [])] : [];
@@ -194,12 +241,19 @@ export function Lyrics({ track }: { track: TrackRef }) {
         activeWasInitial = wasInitial || seeked || Math.abs(next - active) > 1;
         // the line just sung eases home once its last word ends; a seek or skip cuts it at once
         if (sung && sungEl && !activeWasInitial && next > active && sungEnd > position) {
-          lingering.push({ line: sung, el: sungEl, end: sungEnd });
-        } else sung?.release(!activeWasInitial);
+          lingering.push({ line: sung, el: sungEl, end: sungEnd, words: sungWords, after: sungAfter });
+        } else if (sung && !activeWasInitial && next > active) ease(sung);
+        // stepping back (a timing nudge) leaves an upcoming line: it drops straight back, never floats up
+        else sung?.release(false);
         if (activeWasInitial) {
           lingering.forEach((l) => l.line.release(false));
           lingering = [];
+          cutReleasing();
         }
+        // Playing on into the next line: when the last one's singing ended,
+        // so a line that runs straight on doesn't open as if after a breath.
+        const before = lines[active]?.words;
+        const after = !activeWasInitial && next === active + 1 && before?.length ? Math.max(...before.map((w) => w.end)) : undefined;
         sung = undefined;
         sungEl = undefined;
         active = next;
@@ -218,8 +272,10 @@ export function Lyrics({ track }: { track: TrackRef }) {
           const target = elements[Math.max(0, next)];
           if (wordTimes.length && next >= 0 && target) {
             lingering = lingering.filter((l) => l.el !== target);
-            sung = new SungLine(target, wordTimes, prefersReducedMotion());
+            sung = new SungLine(target, wordTimes, prefersReducedMotion(), after, english);
             sungEl = target;
+            sungWords = wordTimes;
+            sungAfter = after;
             sungEnd = Math.max(...wordTimes.map((w) => w.end));
           }
           if (target && Date.now() > manualUntil.current) {
@@ -230,28 +286,42 @@ export function Lyrics({ track }: { track: TrackRef }) {
           }
         }
       }
-      sung?.sync(position, playing);
+      if (refit) {
+        refit = false;
+        const reduced = prefersReducedMotion();
+        // only lines whose letters a font actually moved: an icon font loading changes nothing here
+        if (sung && sungEl && sung.moved()) sung = new SungLine(sungEl, sungWords, reduced, sungAfter, english);
+        for (const l of lingering) if (l.line.moved()) l.line = new SungLine(l.el, l.words, reduced, l.after, english);
+      }
+      sung?.sync(position, playing, seeked || nudged);
       lingering = lingering.filter((l) => {
         if (position < l.end) {
-          l.line.sync(position, playing);
+          l.line.sync(position, playing, seeked || nudged);
           return true;
         }
-        l.line.release(true);
+        // placed at the playhead first, so a nudge past its end fades it from where the voice is
+        l.line.sync(position, playing, seeked || nudged);
+        ease(l.line);
         return false;
       });
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     const onResize = () => {
+      // the lyric size can follow the window: time the sung line afresh if its letters moved
+      refit = true;
       const viewport = scrollRef.current;
       const target = activeLine(viewport);
       if (viewport && target && Date.now() > manualUntil.current) centreOn(viewport, target, false);
     };
     window.addEventListener('resize', onResize);
     return () => {
+      live = false;
+      document.fonts?.removeEventListener('loadingdone', fontsLoaded);
       cancelAnimationFrame(frame);
       sung?.release(false);
       lingering.forEach((l) => l.line.release(false));
+      cutReleasing();
       window.removeEventListener('resize', onResize);
     };
   }, [lines]);
@@ -312,6 +382,8 @@ export function Lyrics({ track }: { track: TrackRef }) {
           <p
             data-lyric
             key={`${line.time}-${i}`}
+            // an Arabic or Hebrew line reads, and is sung, right to left
+            dir="auto"
             className={line.words ? 'wt' : undefined}
             tabIndex={-1}
             title={`Jump to ${formatTime(Math.max(0, line.time + lyrics.offsetMs))}`}
@@ -321,7 +393,7 @@ export function Lyrics({ track }: { track: TrackRef }) {
               <>
                 <SungWords words={line.words} />
                 {line.bg && (
-                  <span className="lyric-bg">
+                  <span className="lyric-bg" dir="auto">
                     <SungWords words={line.bg} />
                   </span>
                 )}
