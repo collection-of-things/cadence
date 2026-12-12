@@ -29,6 +29,6 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
     {/* Dev-only dataset switch for stress-testing; never against the real bridge. */}
-    {import.meta.env.DEV && !window.cadence && <MockDataToggle />}
+    {import.meta.env.DEV && !window.cadence && new URLSearchParams(location.search).has('mock_controls') && <MockDataToggle />}
   </StrictMode>,
 );

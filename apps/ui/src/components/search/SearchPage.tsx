@@ -59,7 +59,7 @@ export function SearchPage({ route, text, results, nav }: { route: RouteId | nul
   }
 
   const songSection = sections.find((s) => s.kind === 'song');
-  const beside = (songSection?.items ?? []).filter((s) => s.item.key !== top?.item.key).slice(0, 4);
+  const beside = (top && songSection ? songSection.items : []).filter((s) => s.item.key !== top?.item.key).slice(0, 4);
   const shown = new Set(beside.map((s) => s.item.key));
   if (top) shown.add(top.item.key);
   const origin = { kind: 'provider', name: 'Search' } as const;

@@ -15,6 +15,8 @@ import appSource from '../App.tsx?raw';
 function visit(...to: Location[]): History {
   return to.reduce((history, next) => historyReducer(history, { kind: 'navigate', to: next }), INITIAL_HISTORY);
 }
+import { SearchPage } from '../components/search/SearchPage';
+import { group, itemOf } from '../search/rank';
 import topBarSource from '../components/TopBar.tsx?raw';
 import viewsSource from '../components/provider/views.tsx?raw';
 
@@ -84,6 +86,15 @@ async function makeSession(initial: PlaybackSnapshot) {
 }
 
 describe('catalog search handoff', () => {
+  it('shows songs even when no hit is strong enough for the featured card', () => {
+    const all = [{ item: itemOf({ kind: 'song', track: track('unfeatured') }, 0.25), score: 0.2 }];
+    const results = { query: 'test', all, sections: group(all), top: null, settled: true, error: null, retry() {} };
+    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
+    const html = renderToStaticMarkup(<SearchPage route="apple-musickit" text="test" results={results} nav={nav} />);
+    expect(html).toContain('Track unfeatured');
+    expect(html).not.toContain('More Songs');
+  });
+
   it('See all carries the typed query into the search location', () => {
     const take = topBarSource.match(/const take = \(row: PanelRow, play = false\) => \{([\s\S]*?)\n  \};/);
     expect(take).not.toBeNull();

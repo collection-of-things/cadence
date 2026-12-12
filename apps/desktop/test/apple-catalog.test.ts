@@ -243,7 +243,7 @@ describe("AppleMusicCatalog", () => {
     const { catalog, calls } = makeCatalog({
       "/v1/catalog/us/search": {
         results: {
-          top: { data: [catalogSong] },
+          topResults: { data: [catalogSong] },
           songs: { data: [catalogSong] },
         },
       },

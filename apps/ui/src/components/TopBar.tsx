@@ -96,7 +96,9 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
   };
 
   const onStreamingKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
+      event.preventDefault();
       if (panelOpen && text) setDismissed(true);
       else {
         setSearchQuery('');
@@ -106,22 +108,32 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
     }
     if (onSearchPage) {
       // The page is the list; Enter takes its top hit.
-      if (event.key === 'Enter' && results.top) {
+      if (event.key === 'Enter' && results.settled && results.top) {
         event.preventDefault();
-        openEntry(results.top.item.entry, nav, results.all.map((s) => s.item.entry));
+        if (event.metaKey || event.ctrlKey) void playEntry(results.top.item.entry);
+        else openEntry(results.top.item.entry, nav, results.all.map((s) => s.item.entry));
       }
       return;
     }
-    if (!rows.length) return;
-    if (dismissed && (event.key === 'ArrowDown' || event.key === 'Enter')) {
+    if (dismissed && ['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) {
+      event.preventDefault();
       setDismissed(false);
-      if (event.key === 'ArrowDown') return;
+      setActive(0);
+      return;
     }
+    // A quick submit can beat the network. Open the results page for the
+    // typed query instead of swallowing Return or playing a stale suggestion.
+    if (event.key === 'Enter' && text.trim() && ((!rows.length && !results.settled) || event.shiftKey)) {
+      event.preventDefault();
+      take({ kind: 'all' });
+      return;
+    }
+    if (!rows.length) return;
     // Recents sit in a row, so left and right move through them too.
     const next = event.key === 'ArrowDown' || (!text && event.key === 'ArrowRight');
     const prev = event.key === 'ArrowUp' || (!text && event.key === 'ArrowLeft');
-    if (next) { event.preventDefault(); setActive((i) => Math.min(rows.length - 1, i + 1)); }
-    if (prev) { event.preventDefault(); setActive((i) => Math.max(0, i - 1)); }
+    if (next) { event.preventDefault(); setActive((clamped + 1) % rows.length); }
+    if (prev) { event.preventDefault(); setActive((clamped + rows.length - 1) % rows.length); }
     if (event.key === 'Enter') {
       event.preventDefault();
       take(rows[clamped]!, event.metaKey || event.ctrlKey);
@@ -165,17 +177,29 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
         </div>
       </div>
 
-      <div className="topbar-search" data-open={panelOpen ? '' : undefined}>
+      <div
+        className="topbar-search"
+        data-open={panelOpen ? '' : undefined}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
+        }}
+        onKeyDown={(e) => {
+          if (panelOpen && e.key === 'Escape' && e.target !== inputRef.current) {
+            inputRef.current?.focus();
+            setDismissed(true);
+          }
+        }}
+      >
         <SearchIcon size={16} />
         <input
           ref={inputRef}
           type="search"
           aria-label={isApple ? 'Search Apple Music' : 'Search your music'}
-          placeholder="Search"
+          placeholder={isApple ? 'Search Apple Music' : 'Search your music'}
           autoComplete="off"
           spellCheck={false}
           value={value}
-          {...(route ? {
+          {...(route && !onSearchPage ? {
             role: 'combobox',
             'aria-controls': SEARCH_LIST_ID,
             'aria-expanded': panelOpen,
@@ -192,7 +216,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             setFocused(true);
             setDismissed(false);
           }}
-          onBlur={() => setFocused(false)}
+          onClick={() => setDismissed(false)}
           onKeyDown={route ? onStreamingKey : onLocalKey}
         />
         {route && text && !results.settled && <span className="search-spin" aria-hidden="true" />}
@@ -203,6 +227,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             // Keeps focus in the field.
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
+              setDismissed(false);
               if (route) setSearchQuery('');
               else setLocalText('');
               inputRef.current?.focus();
@@ -216,7 +241,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             <span className="kbd">K</span>
           </span>
         )}
-        {route && (
+        {route && !onSearchPage && (
           <SearchPanel
             open={panelOpen}
             route={route}
@@ -224,6 +249,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             results={results}
             recents={recents}
             active={clamped}
+            selected={rows[clamped]}
             onActive={setActive}
             onTake={take}
           />

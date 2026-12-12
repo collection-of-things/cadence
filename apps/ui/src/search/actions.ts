@@ -1,6 +1,7 @@
 /** What picking a search result does. Every pick is remembered as a recent. */
 
 import { stationToTrack, type CatalogEntry, type TrackRef } from '@cadence/protocol';
+import { cleanIpcError } from '../ipcError';
 import { api, session } from '../session';
 import type { CatalogNav } from '../components/provider/catalog';
 import { songsOf } from '../components/provider/catalog';
@@ -38,19 +39,30 @@ export async function playEntry(entry: CatalogEntry): Promise<void> {
   if (entry.kind === 'song') return session.playTracks([entry.track], 0, ORIGIN);
   if (entry.kind === 'station') return session.playTracks([stationToTrack(entry.station)], 0, { kind: 'provider' });
   if (!api.catalog) return;
+  const route = entry.kind === 'artist' ? entry.artist.route : entry.kind === 'album' ? entry.album.route : entry.playlist.route;
+  try {
+    const { tracks, name } = await tracksFor(api.catalog, entry);
+    if (tracks.length) session.playTracks(tracks, 0, { kind: 'provider', name });
+    else session.showToast(route, 'No songs available to play', false);
+  } catch (error) {
+    session.showToast(route, cleanIpcError(error, 'Could not load songs'), true);
+  }
+}
+
+async function tracksFor(catalog: NonNullable<typeof api.catalog>, entry: Extract<CatalogEntry, { kind: 'album' | 'artist' | 'playlist' }>) {
   let tracks: TrackRef[] = [];
   let name = '';
   if (entry.kind === 'artist') {
-    const page = await api.catalog.query(entry.artist.route, { kind: 'artist', id: entry.artist.id });
+    const page = await catalog.query(entry.artist.route, { kind: 'artist', id: entry.artist.id });
     tracks = songsOf(page.sections.find((s) => s.id === 'artist-top-songs')?.entries ?? page.sections.flatMap((s) => s.entries));
     name = entry.artist.name;
   } else {
     const c = entry.kind === 'album' ? entry.album : entry.playlist;
-    const page = await api.catalog.query(c.route, c.isLibraryItem
+    const page = await catalog.query(c.route, c.isLibraryItem
       ? { kind: 'libraryDetail', collection: c.kind === 'album' ? 'albums' : 'playlists', id: c.id }
       : { kind: c.kind, id: c.id });
     tracks = songsOf(page.sections.flatMap((s) => s.entries));
     name = c.title;
   }
-  if (tracks.length) session.playTracks(tracks, 0, { kind: 'provider', name });
+  return { tracks, name };
 }

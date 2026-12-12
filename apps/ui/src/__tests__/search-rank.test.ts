@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SEARCH_TOP_SECTION_ID, type CatalogEntry, type CatalogPage } from '@cadence/protocol';
 import { group, highlight, itemOf, normalize, rank, topHit } from '../search/rank';
-import { itemsOfPage } from '../search/instantSearch';
+import { itemsOfPage, rankResponse } from '../search/instantSearch';
 
 const route = 'apple-musickit' as const;
 const provider = 'apple' as const;
@@ -73,6 +73,16 @@ describe('search ranking', () => {
   it('highlights matched word starts, accent-blind', () => {
     expect(highlight('Sigur Rós', 'ros')).toEqual([{ text: 'Sigur ', hit: false }, { text: 'Rós', hit: true }]);
     expect(highlight('Anti-Hero', 'hero').find((r) => r.hit)?.text).toBe('Hero');
+  });
+
+  it("keeps Apple's top songs above unrelated exact title matches and includes catalog aliases", () => {
+    const page = { sections: [
+      { id: SEARCH_TOP_SECTION_ID, title: 'Top Results', entries: [artist('Daft Punk'), song('One More Time', 'Daft Punk')] },
+      { id: 'songs', title: 'Songs', entries: [song('Daft Punk', 'Pentatonix'), song('One More Time', 'Daft Punk'), song('An Alias', 'Another')] },
+    ] };
+    const result = rankResponse('daft punk', itemsOfPage(page));
+    expect(result.map((s) => s.item.name)).toEqual(['Daft Punk', 'One More Time', 'Daft Punk', 'An Alias']);
+    expect(group(result).find((g) => g.kind === 'song')?.items[0]?.item.name).toBe('One More Time');
   });
 
   it("weighs Apple's top results above its per-type order", () => {

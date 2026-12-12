@@ -23,7 +23,7 @@ import './search.css';
 
 export const SEARCH_LIST_ID = 'search-results';
 /** Rows per type in the panel; the top hit's type gets one more. */
-const ROWS = { song: 4, artist: 2, album: 3, playlist: 2, station: 1 } as const;
+const ROWS = { song: 3, artist: 2, album: 2, playlist: 2, station: 1 } as const;
 
 const KIND_ICON: Record<SearchItem['kind'], (p: { size?: number }) => ReactNode> = {
   song: SongIcon, artist: ArtistIcon, album: AlbumsIcon, playlist: NoteIcon, station: RadioIcon,
@@ -126,7 +126,8 @@ export function useTint(item: SearchItem): CSSProperties {
       live = false;
     };
   }, [url]);
-  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 150;
+  const linear = (v: number) => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+  const light = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) > 0.19;
   return { '--tint': `rgb(${r} ${g} ${b})`, '--tint-ink': light ? 'rgb(10 12 24)' : '#fff' } as CSSProperties;
 }
 
@@ -211,13 +212,14 @@ function RecentTile(props: RowProps) {
 
 const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac');
 
-export function SearchPanel({ open, route, text, results, recents, active, onActive, onTake }: {
+export function SearchPanel({ open, route, text, results, recents, active, selected, onActive, onTake }: {
   open: boolean;
   /** What the field shows, for messages that quote it. */
   text: string;
   route: RouteId;
   results: SearchResults;
   recents: CatalogEntry[];
+  selected: PanelRow | undefined;
   active: number;
   onActive(i: number): void;
   onTake(row: PanelRow, play?: boolean): void;
@@ -225,10 +227,13 @@ export function SearchPanel({ open, route, text, results, recents, active, onAct
   const listRef = useRef<HTMLDivElement>(null);
   // Keep the keyboard row in view inside the panel's own scroll.
   useEffect(() => {
+    if (!open) return;
     listRef.current?.querySelector(`#${SEARCH_LIST_ID}-${active}`)?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
+  }, [active, open, results.query, results.settled]);
 
   const { query } = results;
+  const kind = selected?.kind === 'item' ? selected.item.kind : undefined;
+  const plays = kind === 'song' || kind === 'station';
   const groups = panelGroups(results);
   let n = 0;
   const base = (item: SearchItem) => {
@@ -239,36 +244,59 @@ export function SearchPanel({ open, route, text, results, recents, active, onAct
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
 
   return (
-    <div className="search-pop" data-open={open ? '' : undefined} onPointerDown={(e) => e.preventDefault()}>
-      <div className="search-scroll" ref={listRef} id={SEARCH_LIST_ID} role="listbox" aria-label={query ? `Results for ${query}` : 'Recent searches'}>
-        {!query && recents.length > 0 && (
-          <div className="search-group" role="group" aria-label="Recent">
-            <div className="search-group-title">Recent</div>
-            <div className="search-tiles">
-              {recents.map((e) => {
-                const item = itemOf(e, 0);
-                return <RecentTile key={item.key} {...base(item)} />;
-              })}
+    <div className="search-pop" data-open={open ? '' : undefined} inert={!open} onPointerDown={(e) => e.preventDefault()}>
+      <div className="search-list" ref={listRef} id={SEARCH_LIST_ID} role="listbox" aria-label={query ? `Results for ${query}` : 'Recent searches'}>
+        <div className="search-scroll">
+          {!query && recents.length > 0 && (
+            <div className="search-group" role="group" aria-label="Recent">
+              <div className="search-group-title">Recent</div>
+              <div className="search-tiles">
+                {recents.map((e) => {
+                  const item = itemOf(e, 0);
+                  return <RecentTile key={item.key} {...base(item)} />;
+                })}
+              </div>
             </div>
-          </div>
-        )}
-        {!query && recents.length === 0 && (
-          <div className="search-empty">
-            <strong>Search {routeLabel(route)}</strong>
-            <span>Songs, artists, albums, playlists and radio.</span>
-          </div>
-        )}
-        {query && groups.map((g) => {
-          const Icon = g.kind === 'top' ? null : KIND_ICON[g.kind];
-          return (
-            <div className="search-group" key={g.title} role="group" aria-label={g.title}>
-              {Icon && <div className="search-group-title"><Icon size={13} />{g.title}</div>}
-              {g.rows.map((row) => (row.kind === 'item'
-                ? (row.top ? <TopRow key={row.item.key} {...base(row.item)} /> : <ItemRow key={row.item.key} {...base(row.item)} />)
-                : null))}
+          )}
+          {!query && recents.length === 0 && (
+            <div className="search-empty">
+              <strong>Search {routeLabel(route)}</strong>
+              <span>Songs, artists, albums, playlists and radio.</span>
             </div>
-          );
-        })}
+          )}
+          {query && groups.map((g) => {
+            const Icon = g.kind === 'top' ? null : KIND_ICON[g.kind];
+            return (
+              <div className="search-group" key={g.title} role="group" aria-label={g.title}>
+                {Icon && <div className="search-group-title"><Icon size={13} />{g.title}</div>}
+                {g.rows.map((row) => (row.kind === 'item'
+                  ? (row.top ? <TopRow key={row.item.key} {...base(row.item)} /> : <ItemRow key={row.item.key} {...base(row.item)} />)
+                  : null))}
+              </div>
+            );
+          })}
+          {query && !results.all.length && (
+            <div className="search-empty" role="status">
+              {needsSignIn ? (
+                <>
+                  <strong>Sign in to search {routeLabel(route)}</strong>
+                  <span>Results appear here once you're signed in.</span>
+                  <button className="btn btn-primary search-action" onClick={() => session.signInRoute(route)}>Sign in</button>
+                </>
+              ) : results.error ? (
+                <>
+                  <strong>{offline ? "You're offline" : `Couldn't reach ${routeLabel(route)}`}</strong>
+                  <span>{offline ? "Search will try again when you're back online." : 'Check your connection, then try again.'}</span>
+                  <button className="btn search-action" onClick={results.retry}>Try again</button>
+                </>
+              ) : results.settled ? (
+                <><strong>No results for “<span dir="auto">{text.trim()}</span>”</strong><span>Check the spelling, or try an artist, song or album name.</span></>
+              ) : (
+                <span>Searching {routeLabel(route)}…</span>
+              )}
+            </div>
+          )}
+        </div>
         {query && results.all.length > 0 && (() => {
           const index = n++;
           const on = index === active;
@@ -286,34 +314,15 @@ export function SearchPanel({ open, route, text, results, recents, active, onAct
             </div>
           );
         })()}
-        {query && !results.all.length && (
-          <div className="search-empty" role="status">
-            {needsSignIn ? (
-              <>
-                <strong>Sign in to search {routeLabel(route)}</strong>
-                <span>Results appear here once you're signed in.</span>
-                <button className="btn btn-primary search-action" onClick={() => session.signInRoute(route)}>Sign in</button>
-              </>
-            ) : results.error ? (
-              <>
-                <strong>{offline ? "You're offline" : `Couldn't reach ${routeLabel(route)}`}</strong>
-                <span>{offline ? "Search will try again when you're back online." : 'Check your connection, then try again.'}</span>
-                <button className="btn search-action" onClick={results.retry}>Try again</button>
-              </>
-            ) : results.settled ? (
-              <><strong>No results for “<span dir="auto">{text.trim()}</span>”</strong><span>Check the spelling, or try an artist, song or album name.</span></>
-            ) : (
-              <span>Searching {routeLabel(route)}…</span>
-            )}
-          </div>
-        )}
       </div>
-      <div className="search-foot" aria-hidden="true">
-        <span><span className="kbd">↑</span><span className="kbd">↓</span>Move</span>
-        <span><span className="kbd">↩</span>Open</span>
-        <span><span className="kbd">{isMac ? '⌘' : 'Ctrl'}</span><span className="kbd">↩</span>Play</span>
-        <span className="search-foot-end"><span className="kbd">esc</span>Close</span>
-      </div>
+      {selected && (
+        <div className="search-foot" aria-hidden="true">
+          <span><span className="kbd">{query ? '↑' : '←'}</span><span className="kbd">{query ? '↓' : '→'}</span>Move</span>
+          <span><span className="kbd">↩</span>{plays ? 'Play' : 'Open'}</span>
+          {kind && !plays && <span><span className="kbd">{isMac ? '⌘' : 'Ctrl'}</span><span className="kbd">↩</span>Play</span>}
+          <span className="search-foot-end"><span className="kbd">esc</span>Close</span>
+        </div>
+      )}
     </div>
   );
 }

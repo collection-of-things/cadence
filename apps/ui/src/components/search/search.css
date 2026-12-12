@@ -19,7 +19,20 @@ mark.search-hit { background: none; color: inherit; }
 .search-thumb .cover-empty svg { width: 45%; height: 45%; }
 
 /* ---- the field: widens into the panel it opens, one sheet of glass ---- */
-.topbar-search[data-open] { width: min(620px, 62%); }
+/* Leave room for history, traffic lights and the embedded window controls. */
+.topbar-search {
+  --guard: max(144px, calc(58px + var(--window-controls-reserve)));
+  max-width: calc(100% - 2 * var(--guard));
+}
+:root[data-sidebar='hidden']:is([data-platform='mac'], [data-window-control-style='macos']) .topbar-search { --guard: 214px; }
+.topbar-search[data-open] { width: min(580px, 62%); }
+.topbar-search .search-pop {
+  left: 50%;
+  right: auto;
+  translate: -50% 0;
+  width: max(100%, 362px);
+  container-type: inline-size;
+}
 .topbar-search .search-clear {
   position: absolute;
   right: 9px;
@@ -71,10 +84,13 @@ mark.search-hit { background: none; color: inherit; }
 }
 .search-pop[data-open] { opacity: 1; visibility: visible; pointer-events: auto; }
 
+.search-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(540px, calc(100vh - var(--pb-clear) - 78px - 2.25rem));
+}
 .search-scroll {
-  /* stops above the docked player, whatever the window height (the panel
-     starts ~58px down; the footer is 2.25rem; 8px of air) */
-  max-height: min(540px, calc(100vh - var(--pb-clear) - 66px - 2.25rem));
+  min-height: 0;
   overflow-y: auto;
   padding: 8px;
   overscroll-behavior: contain;
@@ -101,10 +117,10 @@ mark.search-hit { background: none; color: inherit; }
   padding: 12px 14px 12px 12px;
   border-radius: 14px;
   cursor: pointer;
-  background: linear-gradient(105deg, color-mix(in oklab, var(--tint) 44%, transparent), color-mix(in oklab, var(--tint) 12%, transparent) 78%);
+  background: linear-gradient(105deg, color-mix(in oklab, var(--tint) 34%, transparent), color-mix(in oklab, var(--tint) 12%, transparent) 78%);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tint) 28%, oklch(1 0 0 / 0.06));
 }
-.search-top.is-active { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tint) 40%, oklch(1 0 0 / 0.24)); }
+.search-top.is-active { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tint) 40%, oklch(1 0 0 / 0.5)); }
 .search-top .search-thumb { border-radius: 10px; box-shadow: 0 8px 20px -8px oklch(0 0 0 / 0.6), inset 0 0 0 1px oklch(1 0 0 / 0.1); }
 .search-top .search-thumb.is-round { border-radius: 50%; }
 .search-top-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
@@ -147,11 +163,22 @@ mark.search-hit { background: none; color: inherit; }
 .search-row:active { background: color-mix(in oklab, var(--tint) 34%, oklch(1 0 0 / 0.09)); }
 .search-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .search-name { font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--t2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search-name .search-hit { color: var(--t1); }
+.search-name .search-hit { color: var(--t1); font-weight: var(--fw-semibold); }
 .search-sub { font-size: var(--fs-caption); color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-enter { flex: none; display: flex; align-items: center; gap: 6px; color: var(--t2); font-size: var(--fs-caption); }
-.search-all { margin-top: 4px; }
-.search-all-icon { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; color: var(--t2); background: var(--well); }
+.search-all {
+  flex: none;
+  min-height: 40px;
+  padding: 4px 18px;
+  gap: 12px;
+  border-radius: 0;
+  border-top: 1px solid var(--hair-soft);
+  background: var(--well);
+}
+.search-all.is-active { background: var(--well-hi); }
+.search-all .search-name { flex: 1; }
+.search-all::after { content: '⇧ ↩' / ''; margin-left: auto; white-space: nowrap; color: var(--t3); }
+.search-all-icon { flex: none; width: 36px; height: 30px; display: grid; place-items: center; color: var(--t2); }
 .search-all .search-name { color: var(--t1); }
 
 /* recents: covers you can see at a glance */
@@ -199,6 +226,10 @@ mark.search-hit { background: none; color: inherit; }
 .search-foot > span { display: flex; align-items: center; gap: 4px; }
 .search-foot .kbd { margin-right: 2px; }
 .search-foot-end { margin-left: auto; }
+@container (max-width: 400px) {
+  .search-foot { gap: 10px; padding-inline: 12px; }
+  .search-foot > .search-foot-end { display: none; }
+}
 
 /* ---- the full results page ---- */
 .search-lead {
@@ -217,7 +248,7 @@ mark.search-hit { background: none; color: inherit; }
   justify-items: start;
   padding: 20px;
   border-radius: var(--rad-card);
-  background: linear-gradient(160deg, color-mix(in oklab, var(--tint) 40%, transparent), color-mix(in oklab, var(--tint) 10%, transparent) 80%);
+  background: linear-gradient(160deg, color-mix(in oklab, var(--tint) 32%, transparent), color-mix(in oklab, var(--tint) 10%, transparent) 80%);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tint) 26%, oklch(1 0 0 / 0.06));
 }
 .search-card-open { display: grid; justify-items: start; gap: 4px; width: 100%; min-width: 0; color: inherit; text-align: start; }

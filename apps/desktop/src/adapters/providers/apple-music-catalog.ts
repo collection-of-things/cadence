@@ -555,10 +555,10 @@ export class AppleMusicCatalog {
     };
     const sections: CatalogSection[] = [];
     let nextOffset: number | undefined;
-    const top = wantsTop ? entriesOf(res.results?.top?.data) : [];
+    const top = wantsTop ? entriesOf(res.results?.topResults?.data ?? res.results?.top?.data) : [];
     if (top.length) sections.push({ id: SEARCH_TOP_SECTION_ID, title: "Top Results", entries: top });
     for (const [key, block] of Object.entries(res.results ?? {})) {
-      if (key === "top") continue;
+      if (key === "topResults" || key === "top") continue;
       const entries = entriesOf(block.data);
       if (!entries.length) continue;
       sections.push({ id: `search-${key}`, title: titles[key] ?? key, entries });
