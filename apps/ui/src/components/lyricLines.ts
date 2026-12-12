@@ -15,7 +15,7 @@ const stampMs = (m: RegExpMatchArray) => Number(m[1]) * 60000 + Number(m[2]) * 1
  */
 function enhancedWords(body: string, shift: number): Word[] | undefined {
   const stamps = [...body.matchAll(WORD_STAMP)];
-  if (!stamps.length) return undefined;
+  if (!stamps.length || body.slice(0, stamps[0]!.index).trim()) return undefined;
   const words: Word[] = [];
   stamps.forEach((stamp, i) => {
     const from = (stamp.index ?? 0) + stamp[0].length;

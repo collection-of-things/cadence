@@ -261,8 +261,8 @@ function decodeEntities(s: string): string {
 const tidy = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function attrOf(attrs: string, name: string): string | undefined {
-  const m = attrs.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`));
-  return m?.[1];
+  const m = attrs.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(["'])(.*?)\\1`));
+  return m?.[2];
 }
 
 export interface TtmlLine {
@@ -305,6 +305,7 @@ function tidyWords(words: LyricWord[]): LyricWord[] {
  * In word-timed documents each line also carries its words.
  */
 export function parseTtmlLines(ttml: string): TtmlLine[] {
+  ttml = ttml.replace(/<!--[\s\S]*?-->/g, "");
   const bodyAt = ttml.search(/<(?:[\w-]+:)?body[\s>]/);
   const src = bodyAt >= 0 ? ttml.slice(bodyAt) : ttml;
   const lines: TtmlLine[] = [];
@@ -386,14 +387,15 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
     } else if (name === "span") {
       if (closing) spans.pop();
       else {
-        const isBg = /ttm:role="x-bg"/.test(attrs);
+        const isBg = attrOf(attrs, "ttm:role") === "x-bg";
         // Separate one background phrase from the next.
         if (isBg && !spans.some((x) => x.isBg) && backing.trim()) {
           backing += " ";
           const last = bgWords[bgWords.length - 1];
           if (last) last.text += " ";
         }
-        const timing = spanTiming(attrs);
+        // Inherit the clock, but give the backing phrase its own word.
+        const timing = spanTiming(attrs) ?? (isBg ? [...spans].reverse().find((s) => s.timing)?.timing ?? null : null);
         if (at === null && timing) at = timing.startMs / 1000;
         if (!selfClosing) spans.push({ isBg, timing, word: null });
       }
@@ -809,8 +811,10 @@ export class AppleMusicCatalog {
   private async lyrics(songId: string): Promise<CatalogPage> {
     const sf = await this.sf();
     const id = encodeURIComponent(songId);
-    const ttmlFrom = (res: unknown) =>
-      (res as { data?: { attributes?: { ttml?: string } }[] } | undefined)?.data?.[0]?.attributes?.ttml;
+    const ttmlFrom = (res: unknown) => {
+      const value = (res as { data?: { attributes?: { ttml?: unknown } }[] } | undefined)?.data?.[0]?.attributes?.ttml;
+      return typeof value === "string" ? value : undefined;
+    };
     let ttml: string | undefined;
     try {
       ttml = ttmlFrom(await this.amp(`/v1/catalog/${sf}/songs/${id}/syllable-lyrics`));

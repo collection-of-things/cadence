@@ -79,6 +79,37 @@ const record = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("LyricsService", () => {
+  it("matches complete artist names, including a collaboration", () => {
+    const req = request({ artists: ["Air"] });
+    expect(scoreRecord(req, record({ artistName: "Air Supply" }))).toBeNull();
+    expect(scoreRecord(req, record({ artistName: "Air feat. Someone" }))).not.toBeNull();
+  });
+
+  it("chooses usable word timing over an incomplete exact match", async () => {
+    const { fetch } = fakeFetch({
+      get: record({ hasWordSync: true, lyricsfile: "invalid" }),
+      "search:Blinding Lights": [record({ hasWordSync: true, lyricsfile: LYRICSFILE })],
+    });
+    expect((await new LyricsService({ fetch, userAgent: "t" }).find(request()))?.lines).toHaveLength(2);
+  });
+
+  it("falls back and allows a retry if the provider never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetch } = fakeFetch({ get: record({ hasWordSync: true, lyricsfile: LYRICSFILE }) });
+      const providerLyrics = vi.fn(() => new Promise<undefined>(() => {}));
+      const service = new LyricsService({ fetch, providerLyrics, userAgent: "t" });
+      for (let i = 0; i < 2; i++) {
+        const pending = service.find(request({ route: "apple-musickit", catalogId: "123" }));
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(fetch).toHaveBeenCalledTimes(i + 1);
+        expect(await pending).toMatchObject({ source: "lrclib" });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("prefers the provider's word-timed lyrics and skips LRCLIB", async () => {
     const { fetch, calls } = fakeFetch({ get: record() });
     const lines = [{ startMs: 2000, endMs: 3000, words: [{ text: "Apple ", startMs: 2000, endMs: 2500 }, { text: "line", startMs: 2500, endMs: 3000 }] }];

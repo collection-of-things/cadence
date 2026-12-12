@@ -457,7 +457,9 @@ describe("real injected MusicKit controller", () => {
 
   it("reports the media element's exact clock while it agrees with MusicKit, stamped when read", async () => {
     const { ctl, mk, lastState, player } = await harness();
-    await ctl.play(song, 0);
+    const state = await ctl.play(song, 0);
+    expect(state.sampledAtMs).toEqual(expect.any(Number));
+    expect(state.sampledAtMs).toBe(lastState().sampledAtMs);
     mk.currentPlaybackDuration = 245;
     mk.currentPlaybackTime = 30;
     player.element = { currentSrc: "blob:https://music.apple.com/one", currentTime: 30.437 } as Element;

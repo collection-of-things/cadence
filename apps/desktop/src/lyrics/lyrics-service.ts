@@ -92,7 +92,7 @@ export function matchGap(req: LyricsRequest, title: string, artists: string[], d
   if (normalizeTitle(title) !== normalizeTitle(req.title)) return null;
   const wanted = artistNames(req.artists);
   const got = artistNames(artists);
-  if (wanted.length && !wanted.some((w) => got.some((g) => g === w || g.includes(w) || w.includes(g)))) return null;
+  if (wanted.length && !wanted.some((w) => got.includes(w))) return null;
   const gap = typeof durationS === "number" && req.durationMs > 0 ? Math.abs(durationS - req.durationMs / 1000) : 0;
   return gap > DURATION_SLACK_S ? null : gap;
 }
@@ -107,7 +107,7 @@ export function scoreRecord(req: LyricsRequest, rec: LrclibRecord): number | nul
   if (gap === null) return null;
   let score = 10 - gap;
   if (rec.syncedLyrics?.trim()) score += 20;
-  if (rec.hasWordSync && rec.lyricsfile) score += 10;
+  if (rec.syncedLyrics?.trim() && rec.hasWordSync && rec.lyricsfile && parseLyricsfile(rec.lyricsfile)) score += 10;
   if (req.album && normalizeTitle(rec.albumName ?? "") === normalizeTitle(req.album)) score += 2;
   return score;
 }
@@ -179,7 +179,14 @@ export class LyricsService {
 
   private async fromProvider(req: LyricsRequest): Promise<LyricsResult | null> {
     if (!req.catalogId || !this.deps.providerLyrics) return null;
-    const got = await this.deps.providerLyrics(req.route, req.catalogId);
+    // Loading the provider page can stall before its own API timeouts start.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const got = await Promise.race([
+      this.deps.providerLyrics(req.route, req.catalogId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new LookupFailed("provider timed out")), LOOKUP_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
     const text = got?.text.trim();
     if (!text) return null;
     const synced = isSynced(text);

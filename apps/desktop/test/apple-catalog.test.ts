@@ -66,6 +66,15 @@ describe("songToTrack", () => {
 });
 
 describe("ttmlToLrc", () => {
+  it("separates backing vocals that inherit lead timing and skips XML comments", () => {
+    const ttml = `<p begin = '4' end='6'><span begin='4' end = '6'>Si<!-- note -->ng<span ttm:role='x-bg'>echo</span></span></p>`;
+    expect(parseTtmlLines(ttml)).toEqual([{
+      at: 4, end: 6, text: "Sing (echo)",
+      words: [{ text: "Sing", startMs: 4000, endMs: 6000 }],
+      background: [{ text: "echo", startMs: 4000, endMs: 6000 }],
+    }]);
+  });
+
   it("maps TTML lines to LRC stamps", () => {
     const ttml = `<?xml version="1.0"?><tt xmlns="http://www.w3.org/ns/ttml"><body><div>
       <p begin="00:01.5" end="00:04.0">Signal on the wire</p>
@@ -186,6 +195,14 @@ describe("AppleMusicCatalog", () => {
     };
     return { catalog: new AppleMusicCatalog({ amp, storefront: async () => "us" }), calls };
   }
+
+  it("tries regular lyrics after malformed syllable data", async () => {
+    const { catalog } = makeCatalog({
+      "/v1/catalog/us/songs/42/syllable-lyrics": { data: [{ attributes: { ttml: {} } }] },
+      "/v1/catalog/us/songs/42/lyrics": { data: [{ attributes: { ttml: "<p>Hello</p>" } }] },
+    });
+    expect((await catalog.query({ kind: "lyrics", songId: "42" })).lyrics).toBe("Hello");
+  });
 
   it("maps search results to sections", async () => {
     const { catalog } = makeCatalog({

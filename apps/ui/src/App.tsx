@@ -34,7 +34,7 @@ import { accentRgb, prefs, usePrefs } from './prefs';
 import { useSidebarOpen } from './sidebarOpen';
 import { applyTheme, themeFromPalette } from './theme';
 import { Ambient } from './visuals/Ambient';
-import { typesText } from './keys';
+import { ownsSpace } from './keys';
 
 /**
  * True from the commit that changes the shell's shape until its slide ends.
@@ -114,11 +114,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    // Space is play/pause everywhere but a text field: never a click on the
+    // Space is play/pause outside editors and pickers: never a click on the
     // focused button or row, never a scroll. Capture runs first, so no
     // element's own Space handling or default action gets a turn.
     const onSpace = (e: KeyboardEvent) => {
-      if (e.key !== ' ' || e.metaKey || e.ctrlKey || e.altKey || typesText(e.target)) return;
+      if (e.key !== ' ' || e.metaKey || e.ctrlKey || e.altKey || ownsSpace(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
       // A focused button activates on keyup; holding Space must not toggle repeatedly.

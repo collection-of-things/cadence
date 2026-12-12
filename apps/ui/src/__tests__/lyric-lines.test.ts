@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { fromTimed, parseLyrics, stepLine } from '../components/lyricLines';
 
 describe('parseLyrics', () => {
+  it('keeps untimed text before the first word stamp', () => {
+    expect(parseLyrics('[00:01.00]Hello <00:01.50>world')).toEqual([{ time: 1000, text: 'Hello world' }]);
+  });
+
   it('reads plain LRC as line timing', () => {
     expect(parseLyrics('[00:01.50]One\n[00:04.00]Two')).toEqual([
       { time: 1500, text: 'One' },

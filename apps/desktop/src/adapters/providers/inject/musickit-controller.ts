@@ -711,7 +711,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     };
     const j = JSON.stringify(s);
     // When the position was read, so the app can place it in time exactly.
-    if (force || j !== last) { last = j; emit('playerState', { ...s, sampledAtMs: Date.now() }); }
+    s.sampledAtMs = Date.now();
+    if (force || j !== last) { last = j; emit('playerState', s); }
     if (playing && appended && qi.position >= appended.position) appended = null;
     return s;
   }
