@@ -6,6 +6,8 @@ import type {
   CatalogPage,
   CatalogRequest,
   CoordinatorEvent,
+  LyricsRequest,
+  LyricsResult,
   LibraryAlbum,
   LibraryQuery,
   PlatformId,
@@ -19,6 +21,7 @@ import type {
   TrackRef,
 } from '@cadence/protocol';
 import { makeCapabilities, makeDemoLibrary, makeLibrary, svgArtwork } from './data';
+import { mockAppleSearch } from './appleSearch';
 
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
@@ -43,6 +46,8 @@ export class MockCadenceApi implements CadenceApi {
   private scanListeners = new Set<(p: ScanProgress) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private generation = 1;
+  /** `?cadence_mock=` value: worst, empty, offline, one, many. */
+  private mockMode: string | null = null;
   private activePlatform: PlatformId = 'local';
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   /** Last EQ band set applied via audio.setEq (inspectable in tests). */
@@ -55,6 +60,10 @@ export class MockCadenceApi implements CadenceApi {
 
   constructor() {
     const mockMode = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('cadence_mock') : null;
+    this.mockMode = mockMode;
+    // `?cadence_platform=apple` opens on Apple Music, so the catalog and its search show at once.
+    const platform = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('cadence_platform') : null;
+    if (platform === 'apple') this.activePlatform = 'apple';
     const worstCase = mockMode === 'worst';
     const demoMode = mockMode === 'demo';
     const { tracks, albums } = makeLibrary(worstCase);
@@ -694,6 +703,27 @@ export class MockCadenceApi implements CadenceApi {
     },
   };
 
+  /** Mock lyrics, word-timed: Apple tracks get the catalog's lyrics, other streaming tracks LRCLIB's. */
+  lyrics = {
+    find: async (request: LyricsRequest): Promise<LyricsResult | null> => {
+      await new Promise((r) => setTimeout(r, 120));
+      // Local files keep the "no lyrics" state, so its tools stay exercised.
+      if (request.route === 'local') return null;
+      const text = '[00:00.50]Signal on the wire\n[00:04.00]Numbers in the rain';
+      const word = (text: string, startMs: number, endMs: number) => ({ text, startMs, endMs });
+      const lines = [
+        { startMs: 500, endMs: 3400, words: [word('Signal ', 500, 1300), word('on ', 1300, 1700), word('the ', 1700, 2100), word('wire', 2100, 3400)] },
+        {
+          startMs: 4000,
+          endMs: 7600,
+          words: [word('Numbers ', 4000, 5000), word('in ', 5000, 5300), word('the ', 5300, 5700), word('rain', 5700, 7000)],
+          background: [word('(the ', 6600, 7000), word('rain)', 7000, 7600)],
+        },
+      ];
+      return { text, synced: true, lines, source: request.route === 'apple-musickit' ? 'apple-music' : 'lrclib' };
+    },
+  };
+
   /**
    * Mock catalog: real CatalogPage structure built from the mock library.
    * Apple Music requires sign-in (matching the real adapter's auth gate);
@@ -706,7 +736,8 @@ export class MockCadenceApi implements CadenceApi {
         throw new Error(`catalog is not available for route "${route}"`);
       }
       const cap = this.routeCaps(route);
-      if (cap && cap.state !== 'ready') {
+      // Degraded (signed in, lossless unavailable) still browses, as the real adapter does.
+      if (cap && cap.state === 'unauthenticated') {
         throw new Error('Apple Music is not signed in — sign in to browse the catalog.');
       }
       const appleTracks = this.catalogTracks;
@@ -740,34 +771,10 @@ export class MockCadenceApi implements CadenceApi {
         );
 
       switch (request.kind) {
-        case 'search': {
-          const q = request.text.toLowerCase();
-          const songs = appleTracks.filter(
-            (t) => t.title.toLowerCase().includes(q) || t.artists.some((a) => a.name.toLowerCase().includes(q)),
-          );
-          const albums = appleAlbums.filter((a) => a.title.toLowerCase().includes(q));
-          return {
-            title: `Search: ${request.text}`,
-            sections: [
-              { id: 'search-songs', title: 'Songs', entries: songEntries(songs) },
-              {
-                id: 'search-albums',
-                title: 'Albums',
-                entries: albums.map((album): CatalogEntry => ({ kind: 'album', album })),
-              },
-              {
-                id: 'search-stations',
-                title: 'Radio stations',
-                entries: [
-                  {
-                    kind: 'station',
-                    station: { kind: 'station', id: 'ra.985484166', route, provider: 'apple', name: 'Apple Music 1' },
-                  },
-                ],
-              },
-            ],
-          };
-        }
+        case 'search':
+          // Search answers at a network's pace, so the UI's wait states get exercised.
+          await new Promise((r) => setTimeout(r, Math.random() * 220));
+          return mockAppleSearch(request.text, this.mockMode, request.limit);
         case 'home':
           return {
             title: 'Listen Now',

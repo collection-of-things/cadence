@@ -61,7 +61,7 @@ export interface History {
   submissions: number;
 }
 
-export type HistoryAction = { kind: 'navigate'; to: Location } | { kind: 'back' } | { kind: 'forward' };
+export type HistoryAction = { kind: 'navigate'; to: Location } | { kind: 'editSearch'; query: string } | { kind: 'back' } | { kind: 'forward' };
 
 export const INITIAL_HISTORY: History = { location: { page: 'home' }, back: [], forward: [], submissions: 0 };
 
@@ -77,6 +77,9 @@ function isSubmission(to: Location): to is Extract<Location, { page: 'search' | 
 export function historyReducer(history: History, action: HistoryAction): History {
   const { location, back, forward } = history;
   switch (action.kind) {
+    case 'editSearch':
+      // Live edits replace the visible results without creating a visit per key.
+      return location.page === 'search' ? { ...history, location: { ...location, query: action.query } } : history;
     case 'navigate': {
       const moved = !sameLocation(action.to, location);
       if (isSubmission(action.to)) {
@@ -116,6 +119,7 @@ export interface Navigation {
   canGoBack: boolean;
   canGoForward: boolean;
   navigate(to: Location): void;
+  editSearch(query: string): void;
   goBack(): void;
   goForward(): void;
 }
@@ -124,6 +128,7 @@ export interface Navigation {
 export function useNavigation(): Navigation {
   const [history, dispatch] = useReducer(historyReducer, INITIAL_HISTORY);
   const navigate = useCallback((to: Location) => dispatch({ kind: 'navigate', to }), []);
+  const editSearch = useCallback((query: string) => dispatch({ kind: 'editSearch', query }), []);
   const goBack = useCallback(() => dispatch({ kind: 'back' }), []);
   const goForward = useCallback(() => dispatch({ kind: 'forward' }), []);
   return {
@@ -131,6 +136,7 @@ export function useNavigation(): Navigation {
     canGoBack: history.back.length > 0,
     canGoForward: history.forward.length > 0,
     navigate,
+    editSearch,
     goBack,
     goForward,
   };

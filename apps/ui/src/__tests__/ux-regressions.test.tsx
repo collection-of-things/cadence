@@ -15,6 +15,10 @@ import appSource from '../App.tsx?raw';
 function visit(...to: Location[]): History {
   return to.reduce((history, next) => historyReducer(history, { kind: 'navigate', to: next }), INITIAL_HISTORY);
 }
+import { useInstantSearch } from '../search/instantSearch';
+import { selectedIndex, type PanelRow } from '../components/search/SearchPanel';
+import { SearchPage } from '../components/search/SearchPage';
+import { group, itemOf } from '../search/rank';
 import topBarSource from '../components/TopBar.tsx?raw';
 import viewsSource from '../components/provider/views.tsx?raw';
 
@@ -84,12 +88,36 @@ async function makeSession(initial: PlaybackSnapshot) {
 }
 
 describe('catalog search handoff', () => {
-  it('the top bar search carries the typed query into the search location', () => {
-    const openSearch = topBarSource.match(/const openSearch = \(query: string\) => \{([\s\S]*?)\n  \};/);
-    expect(openSearch).not.toBeNull();
-    const nav = openSearch![1]!.match(/onNavigate\(\{ page: 'search'[^;]*\}\)/);
-    expect(nav).not.toBeNull();
-    expect(nav![0]).toContain('query');
+  it('keeps distinct catalog queries when folding would remove vowel signs', () => {
+    function Query({ text }: { text: string }) {
+      return useInstantSearch('apple-musickit', text).query;
+    }
+    expect(renderToStaticMarkup(<Query text=" दिल " />)).toBe('दिल');
+    expect(renderToStaticMarkup(<Query text="दाल" />)).toBe('दाल');
+  });
+
+  it('follows the chosen row through catalog reordering and avoids a different song on removal', () => {
+    const row = (id: string) => ({ kind: 'item', item: itemOf({ kind: 'song', track: track(id) }, 0.5) } as const);
+    const a = row('a'), b = row('b'), all: PanelRow = { kind: 'all' };
+    expect(selectedIndex([b, a, all], b.item.key)).toBe(0);
+    expect(selectedIndex([a, b, all], b.item.key)).toBe(1);
+    expect(selectedIndex([a, all], b.item.key)).toBe(1);
+    expect(selectedIndex([a, b, all], 'all')).toBe(2);
+  });
+
+  it('shows songs even when no hit is strong enough for the featured card', () => {
+    const all = [{ item: itemOf({ kind: 'song', track: track('unfeatured') }, 0.25), score: 0.2 }];
+    const results = { query: 'test', all, sections: group(all), top: null, settled: true, error: null, retry() {} };
+    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
+    const html = renderToStaticMarkup(<SearchPage route="apple-musickit" text="test" results={results} nav={nav} />);
+    expect(html).toContain('Track unfeatured');
+    expect(html).not.toContain('More Songs');
+  });
+
+  it('See all carries the typed query into the search location', () => {
+    const take = topBarSource.match(/const take = \(row: PanelRow, play = false\) => \{([\s\S]*?)\n  \};/);
+    expect(take).not.toBeNull();
+    expect(take![1]).toMatch(/onNavigate\(\{ page: 'search', query: text\.trim\(\) \}\)/);
   });
 
   it('search locations are distinct by query, so resubmits still navigate', () => {
@@ -99,19 +127,29 @@ describe('catalog search handoff', () => {
     expect(sameLocation({ page: 'search', query: 'a' }, { page: 'search', query: 'b' })).toBe(false);
   });
 
-  it('ProviderSearchView opens with the carried query in the field and submitted', () => {
-    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
-    const html = renderToStaticMarkup(<ProviderSearchView nav={nav} query="midnight sun" />);
-    expect(html).toContain('value="midnight sun"');
-    // The empty-state prompt only renders when nothing was submitted.
-    expect(html).not.toContain('Search the catalog');
+  it('ProviderSearchView adopts the carried query, and clears it when the location has none (Back, blank Search)', () => {
+    // No DOM harness in this suite (environment: 'node'), so the adopt
+    // effect is asserted on source: every new query or nonce sets the field,
+    // an absent one to ''.
+    const effect = viewsSource.match(/useEffect\(\(\) => \{\s*setSearchQuery\(query \?\? ''\);[\s\S]*?\}, \[query, nonce\]\)/);
+    expect(effect).not.toBeNull();
   });
 
-  it('clears the field when the location query goes absent (Back, blank Search)', () => {
-    // No DOM harness in this suite (environment: 'node'), so the adopt
-    // effect is asserted on source: an absent query must reset text to ''.
-    const effect = viewsSource.match(/useEffect\(\(\) => \{\s*const q = query \?\? '';\s*setText\(q\);\s*setDebounced\(q\.trim\(\)\);\s*\}, \[query, nonce\]\)/);
-    expect(effect).not.toBeNull();
+  it('ProviderSearchView renders without a browser (server snapshot for every store)', () => {
+    const nav = { openAlbum() {}, openPlaylist() {}, openArtist() {} };
+    expect(() => renderToStaticMarkup(<ProviderSearchView nav={nav} query="midnight sun" />)).not.toThrow();
+  });
+
+  it('restores the last live search on Back and Forward without adding a visit per edit', () => {
+    const first = visit({ page: 'search', query: 'Massive Attack' });
+    const edited = historyReducer(first, { kind: 'editSearch', query: 'Björk' });
+    expect(edited.back).toEqual(first.back);
+    const left = historyReducer(edited, { kind: 'navigate', to: { page: 'browse' } });
+    const returned = historyReducer(left, { kind: 'back' });
+    expect(returned.location).toEqual({ ...first.location, query: 'Björk' });
+    const cleared = historyReducer(returned, { kind: 'editSearch', query: '' });
+    const home = historyReducer(cleared, { kind: 'back' });
+    expect(historyReducer(home, { kind: 'forward' }).location).toEqual({ ...first.location, query: '' });
   });
 
   it('repeat submissions of the same query still reach the view via a nonce', () => {

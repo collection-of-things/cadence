@@ -11,7 +11,7 @@
   outline: none;
 }
 .lyrics-scroll::-webkit-scrollbar, .lyrics-plain::-webkit-scrollbar { display: none; }
-.lyrics-scroll::before, .lyrics-scroll::after { content: ''; display: block; height: 42%; }
+.lyrics-scroll::before, .lyrics-scroll::after { content: ''; display: block; height: 64%; }
 .lyrics-scroll p {
   margin: 0;
   font-family: var(--font-display);
@@ -22,6 +22,78 @@
 .lyrics-plain { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-display); font-weight: var(--fw-semibold); }
 /* room past the last line, so it can scroll clear of the bottom fade */
 .lyrics-plain::after { content: ''; display: block; height: 12%; }
+/* Word by word (wordSync.ts): words split into letters (.ch) where their
+   script allows (.split), and each letter floats up as the fill reaches it
+   and stays up; the letters still to come wait on the line. A word that
+   can't split moves as one box. The text waits at --unsung; ::after is a
+   bright copy a soft-edged mask sweeps across; ::before is its light, drawn
+   once in white layers (a tight core, a halo, a wider glow, a faint bloom
+   below) so only its opacity animates. Held notes swell letter by letter.
+   Each skin sets --sung and --unsung. */
+.lyrics-scroll p .w { transition: color var(--t-lyric) var(--spring-lyric); }
+.lyrics-scroll p .wg, .lyrics-scroll p.wt .split { white-space: nowrap; }
+/* the fill's soft edge: the same width on every letter and word, so it reads
+   as one light passing along the line (wordSync.ts reads it to time letters) */
+.lyrics-scroll p.wt { --lyric-edge: 0.45em; --lyric-bleed: 0.1em; }
+.lyrics-scroll p.wt.sing { text-shadow: none; }
+.lyrics-scroll p.wt.sing .w { color: var(--unsung); }
+/* A line handing off dims as one: its words take the line's own colour,
+   already easing toward the dimmer one, under the bright copy as it fades
+   over the same time (wordSync.ts release). */
+.lyrics-scroll p.wt.sing.leaving .w { color: inherit; transition: none; }
+/* boxes whether or not the line is being sung, so starting or ending a line never reflows it */
+.lyrics-scroll p.wt :is(.w:not(.split), .ch) { position: relative; z-index: 0; display: inline-block; transform-origin: 50% 90%; }
+.lyrics-scroll p.wt .split { display: inline-block; }
+/* split words are left-to-right scripts: their letter boxes keep that order inside a right-to-left line */
+.lyrics-scroll p.wt .split { direction: ltr; unicode-bidi: isolate; }
+/* the screen-reader copy of a split word stays out of a selection, so copying a line gives each word once */
+.lyrics-scroll p.wt .split > .sr-only { user-select: none; }
+/* lines already sung keep their letters up where they floated (REST in wordSync.ts) */
+@media (prefers-reduced-motion: no-preference) {
+  .lyrics-scroll p.wt.past :is(.w:not(.split), .ch) { transform: translateY(-0.12em); }
+}
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::before,
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::after {
+  /* empty alt text: screen readers read the word once, not three times */
+  content: attr(data-t) / '';
+  position: absolute;
+  /* Reaches past the box on every side, with the text in the same place, so
+     a letter's ink beyond its box (the hook of a j, an f's arm, an accent)
+     lights with it. wordSync.ts times letters by this wider box. */
+  inset: -0.25em calc(-1 * var(--lyric-bleed));
+  padding: 0.25em var(--lyric-bleed);
+  pointer-events: none;
+}
+/* parked past the right edge until sung (past the left, for right-to-left words) */
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::after {
+  color: var(--sung);
+  /* two boxes wide plus the edge: black, the soft edge, then clear */
+  -webkit-mask: linear-gradient(90deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2)) 100% 0 / calc(200% + var(--lyric-edge)) 100% no-repeat;
+  mask: linear-gradient(90deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2)) 100% 0 / calc(200% + var(--lyric-edge)) 100% no-repeat;
+}
+.lyrics-scroll p.sing .w[data-rtl]::after {
+  -webkit-mask-image: linear-gradient(270deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2));
+  mask-image: linear-gradient(270deg, #000 calc(50% - var(--lyric-edge) / 2), transparent calc(50% + var(--lyric-edge) / 2));
+  -webkit-mask-position: 0% 0;
+  mask-position: 0% 0;
+}
+.lyrics-scroll p.sing :is(.w:not(.split), .ch)::before {
+  z-index: -1;
+  color: transparent;
+  text-shadow:
+    0 0 0.04em oklch(1 0 0 / 0.95),
+    0 0 0.14em oklch(1 0 0 / 0.7),
+    0 0 0.34em oklch(1 0 0 / 0.45),
+    0 0.06em 0.8em oklch(1 0 0 / 0.22);
+  opacity: 0;
+}
+/* backing vocals: a smaller row under the lead, filled the same way */
+.lyrics-scroll p .lyric-bg { display: block; margin-top: 0.2em; font-size: 0.66em; font-weight: var(--fw-semibold); }
+/* dims once its line is done: a backing vocal still singing past the handoff stays bright */
+.lyrics-scroll p:not(.active, .sing) .lyric-bg { opacity: 0.8; }
+
+/* who supplied the lyrics: a quiet line after the last one, like a song credit */
+.lyrics-credit { display: block; padding: 20px 0 0; font-family: var(--font-ui); font-size: var(--fs-small); font-weight: var(--fw-semibold); letter-spacing: normal; color: oklch(1 0 0 / 0.42); text-shadow: none; white-space: normal; cursor: default; user-select: none; }
 .lyrics-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: var(--text-dim); text-align: center; }
 .lyrics-follow {
   position: absolute;
@@ -91,7 +163,7 @@
   padding: 0 22px 0 24px;
   mask-image: linear-gradient(transparent, transparent 8px, #000 32px, #000 92%, transparent);
 }
-.lyrics-rail .lyrics-scroll::before { height: 30%; }
+
 /* The viewport's edge mask would fade an outline on it, so the unmasked
    column around it draws the keyboard ring. */
 :root[data-input='keyboard'] :is(.side-panel-body, .npf-lyrics):has(> .lyrics-scroll:focus-visible) {
@@ -99,7 +171,10 @@
   box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--acc) 70%, transparent);
 }
 .lyrics-rail .lyrics-scroll p { padding: 12px 0; font-family: var(--font-lyrics); font-size: var(--fs-title-2); font-weight: var(--fw-bold); line-height: var(--lh-heading); letter-spacing: var(--ls-heading); text-wrap: balance; overflow-wrap: anywhere; color: oklch(1 0 0 / 0.52); }
+.lyrics-rail .lyrics-scroll p.past { color: oklch(1 0 0 / 0.44); }
+.lyrics-rail .lyrics-scroll p.d1 { color: oklch(1 0 0 / 0.6); }
 .lyrics-rail .lyrics-scroll p.active { color: #fff; }
+.lyrics-rail .lyrics-scroll p.wt:is(.active, .sing) { --sung: #fff; --unsung: oklch(1 0 0 / 0.68); }
 @media (hover: hover) and (pointer: fine) {
   .lyrics-rail .lyrics-scroll p:not(.active):hover { color: oklch(1 0 0 / 0.7); }
 }
@@ -108,12 +183,16 @@
 
 /* ---- Now Playing column: big display type, no card ---- */
 .npf-lyrics .lyrics-scroll, .npf-lyrics .lyrics-plain {
-  padding: 0 8px;
-  mask-image: linear-gradient(180deg, transparent, #000 8%, #000 92%, transparent);
+  /* the scroller clips sideways, so it reaches 40px past the column on both
+     sides: the lines' soft dark halo fades out instead of ending in a hard
+     edge beside the text, which stays where it was */
+  inset: 0 -40px;
+  padding: 0 48px;
+  mask-image: linear-gradient(180deg, transparent, #000 13%, #000 84%, transparent);
 }
-.npf-lyrics .lyrics-scroll::before, .npf-lyrics .lyrics-scroll::after { height: 42%; }
+
 .npf-lyrics .lyrics-scroll p {
-  padding: 12px 0;
+  padding: 0.42em 0;
   font-family: var(--font-lyrics);
   font-size: var(--fs-lyric);
   font-weight: var(--fw-bold);
@@ -124,19 +203,23 @@
   text-shadow: 0 0 22px oklch(0 0 0 / 0.45);
   transform-origin: left center;
   /* the sung line grows 4%; wrapping 6% short keeps it inside the column */
-  padding-right: 4.5%;
+  padding-inline-end: 6%;
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
-/* depth of field: lines blur with distance from the one being sung */
-.npf-lyrics .lyrics-scroll p.past { filter: blur(0.75px); }
+.npf-lyrics .lyrics-scroll p:dir(rtl) { transform-origin: right center; }
+/* Keep the next phrase sharp and let past lines recede. */
+.npf-lyrics .lyrics-scroll p.past { color: oklch(1 0 0 / 0.4); filter: blur(1.2px); }
 /* depth of field starts two lines out: the neighbours of the sung line stay sharp */
 .npf-lyrics .lyrics-scroll p.d1 { color: oklch(1 0 0 / 0.58); filter: none; }
-.npf-lyrics .lyrics-scroll p.p1 { filter: none; }
-.npf-lyrics .lyrics-scroll p.d2 { filter: none; }
-.npf-lyrics .lyrics-scroll p.d3 { filter: blur(0.75px); }
+.npf-lyrics .lyrics-scroll p.p1 { color: oklch(1 0 0 / 0.48); filter: none; }
+.npf-lyrics .lyrics-scroll p.d2 { color: oklch(1 0 0 / 0.51); filter: blur(0.45px); }
+.npf-lyrics .lyrics-scroll p.d3 { filter: blur(1px); }
 /* the sung line: brighter, a touch larger, tinted by the cover */
 .npf-lyrics .lyrics-scroll p.active { color: color-mix(in oklab, var(--acc) 10%, #fff); filter: none; opacity: 1; transform: scale(1.04); }
+/* word by word: unsung words stay a little brighter than the line below; the halo moves to a filter, which the fill can sit under */
+.npf-lyrics .lyrics-scroll p.wt:is(.active, .sing) { --sung: color-mix(in oklab, var(--acc) 10%, #fff); --unsung: oklch(1 0 0 / 0.69); }
+.npf-lyrics .lyrics-scroll p.wt.active { filter: drop-shadow(0 0 14px oklch(0 0 0 / 0.4)); }
 /* reading ahead: pointing at the lyrics, or tabbing to them, brings every line into focus */
 .npf-lyrics .lyrics-scroll:hover p, :root[data-input='keyboard'] .npf-lyrics .lyrics-scroll:focus-visible p { filter: none; }
 @media (hover: hover) and (pointer: fine) {
@@ -145,5 +228,11 @@
 .npf-lyrics .lyrics-plain { padding-top: 12%; font-family: var(--font-lyrics); font-size: var(--fs-lyric-plain); font-weight: var(--fw-semibold); line-height: var(--lh-prose); color: oklch(1 0 0 / 0.78); text-shadow: 0 0 22px oklch(0 0 0 / 0.45); }
 /* the message sits where the lines would, as quiet as the next line and with their halo */
 .npf-lyrics .lyrics-empty { place-items: center start; padding: 0 8px; font-family: var(--font-lyrics); font-size: var(--fs-title-1); font-weight: var(--fw-bold); line-height: var(--lh-heading); letter-spacing: var(--ls-heading); text-align: start; text-wrap: balance; color: oklch(1 0 0 / 0.58); text-shadow: 0 0 22px oklch(0 0 0 / 0.45); }
+@media (prefers-reduced-motion: reduce), (prefers-contrast: more) {
+  .npf-lyrics .lyrics-scroll p:is(.past, .d2, .d3, .active) { filter: none; transform: none; }
+}
+@media (prefers-contrast: more) {
+  :is(.npf-lyrics, .lyrics-rail) .lyrics-scroll p:not(.active) { color: oklch(1 0 0 / 0.76); }
+}
 .npf-lyrics .lyrics-follow { right: 8px; bottom: 8px; }
 .npf-lyrics .lyrics-tools { left: 8px; bottom: 8px; }

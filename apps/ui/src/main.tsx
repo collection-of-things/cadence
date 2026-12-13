@@ -5,6 +5,7 @@ import { trackInputMode } from './inputMode';
 import { session } from './session';
 import { prefs } from './prefs';
 import { hasEmbeddedWindowControls } from './windowing';
+import { MockDataToggle } from './mock/MockDataToggle';
 // Inter with its optical-size axis: display sizes get the tighter cut.
 import '@fontsource-variable/inter/opsz.css';
 // Figtree: the lyric display face in Now Playing.
@@ -27,5 +28,7 @@ void session.init();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
+    {/* Dev-only dataset switch for stress-testing; never against the real bridge. */}
+    {import.meta.env.DEV && !window.cadence && new URLSearchParams(location.search).has('mock_controls') && <MockDataToggle />}
   </StrictMode>,
 );

@@ -23,6 +23,7 @@ import type {
   RouteCapabilities,
   TrackRef,
 } from "@cadence/protocol";
+import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import { ProviderViewAdapter } from "./provider-adapter-base.js";
 import { ProviderEvalTimeout, ProviderSession } from "./provider-session.js";
 import { musickitInjectScript } from "./inject/musickit-controller.js";
@@ -113,9 +114,23 @@ export interface AppleMusicKitOptions {
 
 type EqBand = { freqHz: number; gainDb: number };
 
+/** Bridge delay this long or longer means the page clock is not to be trusted. */
+const MAX_SAMPLE_AGE_MS = 2_000;
+
+/**
+ * When a page position was true: the page's sample time, unless it is
+ * missing or implausible (in the future, or older than the bridge allows).
+ */
+export function sampledAt(sampledAtMs: number | undefined, now: number): number {
+  if (typeof sampledAtMs !== "number" || !Number.isFinite(sampledAtMs)) return now;
+  return sampledAtMs <= now && now - sampledAtMs < MAX_SAMPLE_AGE_MS ? sampledAtMs : now;
+}
+
 interface PagePlayerState {
   state: string;
   positionMs: number;
+  /** Page wall-clock time the position was read; same clock as Date.now() here. */
+  sampledAtMs?: number;
   durationMs: number;
   playbackAttempt: number;
   isAuthorized: boolean;
@@ -290,6 +305,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     });
     const tracks: TrackRef[] = [];
     for (const section of page.sections) {
+      // Top results repeat entries from the typed sections.
+      if (section.id === SEARCH_TOP_SECTION_ID) continue;
       for (const entry of section.entries) {
         if (entry.kind === "song") tracks.push(entry.track);
       }
@@ -909,7 +926,7 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
       return;
     }
     if (this.endedCurrent) return;
-    this.emit({ kind: "position", positionMs: s.positionMs, atMs: Date.now(), generationId });
+    this.emit({ kind: "position", positionMs: s.positionMs, atMs: sampledAt(s.sampledAtMs, Date.now()), generationId });
     this.emit({
       kind: "state",
       status: s.state === "playing" ? "playing" : s.state === "buffering" ? "buffering" : "paused",

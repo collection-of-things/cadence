@@ -3,6 +3,8 @@ import type {
   CatalogPage,
   CatalogRequest,
   CoordinatorEvent,
+  LyricsRequest,
+  LyricsResult,
   PlaybackCommand,
   PlaybackSnapshot,
   PlatformId,
@@ -57,6 +59,9 @@ export interface StoreApiSurface {
   };
   catalog?: {
     query(route: RouteId, request: CatalogRequest): Promise<CatalogPage>;
+  };
+  lyrics?: {
+    find(request: LyricsRequest): Promise<LyricsResult | null>;
   };
   audio?: {
     setEq(bands: EqBand[]): Promise<unknown>;

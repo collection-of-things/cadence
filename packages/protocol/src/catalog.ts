@@ -9,6 +9,7 @@
  */
 
 import type { ArtworkRef, ProviderId, RouteId, TrackRef } from "./index.js";
+import type { LyricLine } from "./lyrics.js";
 
 /** The active streaming platform. "local" = local files only. */
 export type PlatformId = ProviderId;
@@ -76,6 +77,8 @@ export interface CatalogArtist {
   provider: ProviderId;
   name: string;
   artwork?: ArtworkRef;
+  /** Leading genre ("Grunge"): tells apart artists who share a name. */
+  genre?: string;
 }
 
 export interface CatalogStation {
@@ -94,6 +97,13 @@ export type CatalogEntry =
   | { kind: "playlist"; playlist: CatalogContainer }
   | { kind: "artist"; artist: CatalogArtist }
   | { kind: "station"; station: CatalogStation };
+
+/**
+ * On a search page, the section holding the provider's own relevance-ordered
+ * results across every type (Apple's `topResults`). Its entries repeat ones
+ * in the per-type sections, so consumers that list every section skip it.
+ */
+export const SEARCH_TOP_SECTION_ID = "search-top";
 
 /** One shelf/section on a catalog page. */
 export interface CatalogSection {
@@ -115,6 +125,8 @@ export interface CatalogPage {
   nextOffset?: number;
   /** Lyrics payload for {kind:'lyrics'} — LRC text, or plain text. */
   lyrics?: string;
+  /** Word-by-word timing for {kind:'lyrics'}, when the provider has it. */
+  lyricsLines?: LyricLine[];
   /** True when entries were cut at an internal cap — the list is partial. */
   truncated?: boolean;
 }
