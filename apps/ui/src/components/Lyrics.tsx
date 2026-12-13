@@ -3,7 +3,7 @@ import type { LyricsSource, TrackRef } from '@cadence/protocol';
 import { fromTimed, parseLyrics, stepLine, type Line, type Word } from './lyricLines';
 import { GLIDE_ID, looksEnglish, lyricDurationMs, sungGroups, SungLine, type SungUnit } from './wordSync';
 import { kernLetters } from './kern';
-import { nextLyricsPosition, type LyricsClock } from './lyricsClock';
+import { clockJumped, nextLyricsPosition, type LyricsClock } from './lyricsClock';
 import { positionNow, useReducedMotion } from '../hooks';
 import { session } from '../session';
 import { formatTime } from '../format';
@@ -237,15 +237,17 @@ export function Lyrics({ track }: { track: TrackRef }) {
         return;
       }
       wasPaused = !playing;
-      const smooth = nextLyricsPosition(positionNow(), time, clock, playing, seekRevision);
+      const reported = positionNow();
+      const jumped = explicit || (playing && clock !== undefined && clockJumped(reported, time, clock));
+      const smooth = nextLyricsPosition(reported, time, clock, playing, seekRevision);
       clock = { position: smooth, time, revision: seekRevision };
       const position = smooth - offsetRef.current;
-      const next = stepLine(lineAt(lines, position, active), active, playing, explicit || nudged);
+      const next = stepLine(lineAt(lines, position, active), active, playing, jumped || nudged);
       // An explicit seek cuts lines still finishing; only playing through lets
       // them linger. A timing nudge that moves to another line does too, and
       // snaps rather than glides; within the line, overlapping lines carry on
       // and just jump with it.
-      const seeked = explicit || (nudged && next !== active);
+      const seeked = jumped || (nudged && next !== active);
       if (seeked) {
         lingering.forEach((l) => l.line.release(false));
         lingering = [];

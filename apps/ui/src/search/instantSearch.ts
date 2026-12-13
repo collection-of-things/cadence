@@ -5,7 +5,7 @@
  *   response returned, plus recent picks. "tay" -> "tayl" re-ranks the "tay"
  *   results immediately, before any request.
  * - The request goes out ~40ms later (enough to coalesce key repeat, too
- *   short to feel) and lands in a cache keyed by route and normalised query,
+ *   short to feel) and lands in a cache keyed by route and trimmed query,
  *   so Backspace and retyping are instant too.
  * - Once a response arrives, its own matches and ranking win. A late response
  *   to another query can seed suggestions but cannot reorder this page.
@@ -26,13 +26,13 @@ const FETCH_DELAY_MS = 40;
 const PAGE_LIMIT = 10;
 
 interface RouteState {
-  /** Normalised query -> the ranked response for this query. */
+  /** Trimmed query -> the ranked response for this query. */
   cache: Map<string, Scored[]>;
   /** Every entity seen, by key, newest last. */
   pool: Map<string, SearchItem>;
   inflight: Set<string>;
-  /** Failed queries: why, and the text to send again. */
-  errors: Map<string, { message: string; text: string }>;
+  /** Failed queries and their error messages. */
+  errors: Map<string, string>;
 }
 
 const routes = new Map<RouteId, RouteState>();
@@ -81,7 +81,7 @@ export function rankResponse(q: string, items: SearchItem[]): Scored[] {
 
 function remember(state: RouteState, q: string, items: SearchItem[]) {
   state.cache.delete(q);
-  state.cache.set(q, rankResponse(q, items));
+  state.cache.set(q, rankResponse(normalize(q), items));
   if (state.cache.size > CACHE_MAX) state.cache.delete(state.cache.keys().next().value!);
   for (const item of items) {
     state.pool.delete(item.key);
@@ -90,17 +90,17 @@ function remember(state: RouteState, q: string, items: SearchItem[]) {
   while (state.pool.size > POOL_MAX) state.pool.delete(state.pool.keys().next().value!);
 }
 
-function fetchQuery(route: RouteId, q: string, text: string) {
+function fetchQuery(route: RouteId, q: string) {
   const state = stateFor(route);
   if (state.cache.has(q) || state.inflight.has(q) || !api.catalog) return;
   state.inflight.add(q);
   if (state.errors.delete(q)) notify();
   api.catalog
-    .query(route, { kind: 'search', text, limit: PAGE_LIMIT })
+    .query(route, { kind: 'search', text: q, limit: PAGE_LIMIT })
     // Stale responses are cached too: Backspace lands on them.
     .then((page) => remember(state, q, itemsOfPage(page)))
     .catch((e: unknown) => {
-      state.errors.set(q, { message: cleanIpcError(e), text });
+      state.errors.set(q, cleanIpcError(e));
       if (state.errors.size > CACHE_MAX) state.errors.delete(state.errors.keys().next().value!);
     })
     .finally(() => {
@@ -117,8 +117,8 @@ export function needsSignIn(message: string | null): boolean {
 /** Sends every failed query again, except the ones waiting on a sign-in. */
 function retryFailed() {
   for (const [route, state] of routes) {
-    for (const [q, { message, text }] of state.errors) {
-      if (!needsSignIn(message)) fetchQuery(route, q, text);
+    for (const [q, message] of state.errors) {
+      if (!needsSignIn(message)) fetchQuery(route, q);
     }
   }
   notify();
@@ -133,7 +133,7 @@ const subscribe = (l: () => void) => {
 };
 
 export interface SearchResults {
-  /** The normalised query these results answer ('' when there is none). */
+  /** The trimmed query these results answer ('' when there is none). */
   query: string;
   all: Scored[];
   /** The one entity the query most likely means, when one stands out. */
@@ -150,15 +150,14 @@ export interface SearchResults {
 /** Ranked results for `text`, available on the same frame as the keystroke. */
 export function useInstantSearch(route: RouteId | null, text: string): SearchResults {
   const authorization = useUi((s) => routeState(s, route));
-  const trimmed = text.trim();
-  const q = trimmed ? normalize(trimmed) : '';
+  // Fold only for local scoring. Distinct spellings can have different catalog matches.
+  const q = text.trim();
   const v = useSyncExternalStore(subscribe, () => version, () => version);
 
   useEffect(() => {
     if (!route || !q) return;
-    const t = setTimeout(() => fetchQuery(route, q, trimmed), FETCH_DELAY_MS);
+    const t = setTimeout(() => fetchQuery(route, q), FETCH_DELAY_MS);
     return () => clearTimeout(t);
-    // `trimmed` only changes with `q` in ways the provider doesn't care about.
   }, [route, q, authorization]);
 
   return useMemo(() => {
@@ -166,10 +165,10 @@ export function useInstantSearch(route: RouteId | null, text: string): SearchRes
     const state = stateFor(route);
     // Recent picks are known before any request, so they answer the first keystroke.
     const recents = recentEntries(route).map((e) => itemOf(e, 0.3));
-    const error = state.errors.get(q)?.message ?? null;
-    const all = error ? [] : state.cache.get(q) ?? rank(trimmed, [...recents.filter((r) => !state.pool.has(r.key)), ...state.pool.values()]);
+    const error = state.errors.get(q) ?? null;
+    const all = error ? [] : state.cache.get(q) ?? rank(q, [...recents.filter((r) => !state.pool.has(r.key)), ...state.pool.values()]);
     const retry = () => {
-      fetchQuery(route, q, trimmed);
+      fetchQuery(route, q);
       notify();
     };
     return { query: q, all, top: topHit(all), sections: group(all), settled: state.cache.has(q) || error !== null, error, retry };

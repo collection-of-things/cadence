@@ -214,6 +214,10 @@ export class LyricsService {
           artist_name: artist,
           ...(req.album ? { album_name: req.album } : {}),
           duration: String(Math.round(req.durationMs / 1000)),
+        }).catch((e: unknown) => {
+          markFailed();
+          this.deps.log?.(`LRCLIB exact lookup failed: ${e instanceof Error ? e.message : String(e)}`);
+          return null;
         }),
       );
       if (done()) return result();

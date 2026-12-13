@@ -9,8 +9,12 @@ describe('Space belongs to play/pause', () => {
     expect(ownsSpace(el('BUTTON'))).toBe(false);
     expect(ownsSpace(el('DIV'))).toBe(false); // the lyrics scroller, a queue row
     expect(ownsSpace(el('INPUT', { type: 'range' }))).toBe(false); // seek and volume
-    expect(ownsSpace(el('INPUT', { type: 'checkbox' }))).toBe(false);
     expect(ownsSpace(null)).toBe(false);
+  });
+
+  it('lets native switches and radio buttons toggle from the keyboard', () => {
+    expect(ownsSpace(el('INPUT', { type: 'checkbox' }))).toBe(true);
+    expect(ownsSpace(el('INPUT', { type: 'radio' }))).toBe(true);
   });
 
   it('is a typed character in text fields', () => {

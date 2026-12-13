@@ -8,7 +8,7 @@ import { useInstantSearch } from '../search/instantSearch';
 import { useRecents } from '../search/recents';
 import { setSearchQuery, useFocusRequests, useSearchQuery } from '../search/query';
 import { openEntry, playEntry } from '../search/actions';
-import { panelRows, SearchPanel, SEARCH_LIST_ID, type PanelRow } from './search/SearchPanel';
+import { panelRows, rowKey, selectedIndex, SearchPanel, SEARCH_LIST_ID, type PanelRow } from './search/SearchPanel';
 import type { CatalogNav } from './provider/catalog';
 import './shell.css';
 
@@ -54,13 +54,14 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
   const [focused, setFocused] = useState(false);
   // Escape closes the panel but keeps the text, like Spotlight.
   const [dismissed, setDismissed] = useState(false);
-  const [active, setActive] = useState(0);
+  const [activeKey, setActiveKey] = useState<string>();
   const rows = route ? panelRows(results, recents) : [];
-  const clamped = Math.min(active, Math.max(0, rows.length - 1));
+  const active = selectedIndex(rows, activeKey);
+  const setActive = (index: number) => setActiveKey(rowKey(rows[index]!));
   const panelOpen = route !== null && focused && !dismissed && !onSearchPage;
 
   // A new query starts at the top, so Enter takes the best match.
-  useEffect(() => setActive(0), [results.query]);
+  useEffect(() => setActiveKey(undefined), [results.query]);
 
   // Cmd/Ctrl + K jumps to search from anywhere, without motion (a shortcut).
   useEffect(() => {
@@ -124,7 +125,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
     if (dismissed && ['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) {
       event.preventDefault();
       setDismissed(false);
-      setActive(0);
+      setActiveKey(undefined);
       return;
     }
     // A quick submit can beat the network. Open the results page for the
@@ -138,11 +139,11 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
     // Recents sit in a row, so left and right move through them too.
     const next = event.key === 'ArrowDown' || (!text && event.key === 'ArrowRight');
     const prev = event.key === 'ArrowUp' || (!text && event.key === 'ArrowLeft');
-    if (next) { event.preventDefault(); setActive((clamped + 1) % rows.length); }
-    if (prev) { event.preventDefault(); setActive((clamped + rows.length - 1) % rows.length); }
+    if (next) { event.preventDefault(); setActive((active + 1) % rows.length); }
+    if (prev) { event.preventDefault(); setActive((active + rows.length - 1) % rows.length); }
     if (event.key === 'Enter') {
       event.preventDefault();
-      take(rows[clamped]!, event.metaKey || event.ctrlKey);
+      take(rows[active]!, event.metaKey || event.ctrlKey);
     }
   };
 
@@ -210,7 +211,7 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             'aria-controls': SEARCH_LIST_ID,
             'aria-expanded': panelOpen,
             'aria-autocomplete': 'list' as const,
-            'aria-activedescendant': panelOpen && rows.length ? `${SEARCH_LIST_ID}-${clamped}` : undefined,
+            'aria-activedescendant': panelOpen && rows.length ? `${SEARCH_LIST_ID}-${active}` : undefined,
           } : {})}
           onChange={(e) => {
             const next = e.currentTarget.value;
@@ -254,8 +255,8 @@ export function TopBar({ canGoBack, canGoForward, onBack, onForward, onNavigate,
             text={text}
             results={results}
             recents={recents}
-            active={clamped}
-            selected={rows[clamped]}
+            active={active}
+            selected={rows[active]}
             onActive={setActive}
             onTake={take}
           />

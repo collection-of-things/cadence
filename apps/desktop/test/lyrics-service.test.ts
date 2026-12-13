@@ -60,6 +60,7 @@ function fakeFetch(routes: Routes) {
     const path = url.pathname.replace("/api/", "");
     const key = path === "search" ? `search:${url.searchParams.get("q") ?? url.searchParams.get("track_name")}` : path;
     const body = routes[key];
+    if (body instanceof Response) return body;
     if (body instanceof Error) throw body;
     if (body === undefined) return new Response("{}", { status: 404 });
     return new Response(JSON.stringify(body), { status: 200 });
@@ -201,6 +202,14 @@ describe("LyricsService", () => {
     expect(await svc.find(request())).toBeNull();
     routes.get = record();
     expect(await svc.find(request())).toMatchObject({ synced: true });
+  });
+
+  it("still searches LRCLIB after an exact lookup fails and retries that lookup later", async () => {
+    const { fetch, calls } = fakeFetch({ get: new Response(null, { status: 503 }), "search:Blinding Lights": [record()] });
+    const svc = new LyricsService({ fetch, userAgent: "t" });
+    expect(await svc.find(request())).toMatchObject({ source: "lrclib", synced: true });
+    await svc.find(request());
+    expect(calls.filter((url) => url.startsWith("/api/get?"))).toHaveLength(2);
   });
 
   it("keeps the exact match when search cannot be reached, and retries later", async () => {

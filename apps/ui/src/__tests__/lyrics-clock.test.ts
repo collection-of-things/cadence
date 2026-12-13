@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { nextLyricsPosition, type LyricsClock } from '../components/lyricsClock';
+import { stepLine } from '../components/lyricLines';
+import { clockJumped, nextLyricsPosition, type LyricsClock } from '../components/lyricsClock';
 
 /** Run frames 1/120 s apart against a reported clock; returns every position shown. */
 function run(report: (frame: number, time: number) => number, frames: number, start: LyricsClock = { position: 0, time: 0, revision: 1 }) {
@@ -36,6 +37,13 @@ describe('lyrics clock', () => {
     expect(nextLyricsPosition(40_000, 8, prev, true, 1)).toBe(40_000); // far off: a skip
     expect(nextLyricsPosition(9_000, 8, prev, true, 1)).toBeGreaterThan(10_000 - 1); // near: eased, not stepped back
     expect(nextLyricsPosition(11_000, 1_000, prev, true, 1)).toBe(11_000); // frames stalled
+  });
+
+  it('skips missed lines on the first frame after a stall or a large clock correction', () => {
+    const prev = { position: 10_000, time: 0, revision: 1 };
+    expect(stepLine(12, 2, true, clockJumped(40_000, 30_000, prev))).toBe(12);
+    expect(stepLine(12, 2, true, clockJumped(40_000, 16, prev))).toBe(12);
+    expect(stepLine(4, 2, true, clockJumped(10_016, 16, prev))).toBe(3);
   });
 
   it('holds still on pause instead of stepping back a little', () => {

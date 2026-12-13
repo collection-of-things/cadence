@@ -123,9 +123,10 @@ function cardOf(entry: CardEntry, nav: CatalogNav): { key: string; title: string
 }
 
 /** A list of catalog songs. Playing one queues the whole list from that song. */
-export function SongList({ tracks, origin, nav, variant = 'song', albumArtist }: {
+export function SongList({ tracks, origin, nav, onPick, variant = 'song', albumArtist }: {
   tracks: TrackRef[];
   origin: QueueItem['origin'];
+  onPick?: ((entry: CatalogEntry) => void) | undefined;
   nav: CatalogNav;
   /** 'album' drops the covers, for a page that already shows the one cover. */
   variant?: 'song' | 'album';
@@ -141,7 +142,10 @@ export function SongList({ tracks, origin, nav, variant = 'song', albumArtist }:
           variant={variant}
           albumArtist={albumArtist}
           nav={nav}
-          onPlay={() => session.playTracks(tracks, i, origin)}
+          onPlay={() => {
+            onPick?.({ kind: 'song', track });
+            session.playTracks(tracks, i, origin);
+          }}
         />
       ))}
     </div>
@@ -149,11 +153,12 @@ export function SongList({ tracks, origin, nav, variant = 'song', albumArtist }:
 }
 
 /** One catalog section: a track list for its songs, a card shelf for the rest. */
-export function CatalogSectionView({ title, subtitle, entries, nav }: {
+export function CatalogSectionView({ title, subtitle, entries, nav, onPick }: {
   title: string;
   subtitle?: string | undefined;
   entries: CatalogEntry[];
   nav: CatalogNav;
+  onPick?(entry: CatalogEntry): void;
 }) {
   if (!entries.length) return null;
   const songs = songsOf(entries);
@@ -164,14 +169,17 @@ export function CatalogSectionView({ title, subtitle, entries, nav }: {
       {songs.length > 0 && (
         <section className="shelf" aria-label={title}>
           <div className="shelf-head"><ShelfTitle title={title} subtitle={subtitle} /></div>
-          <SongList tracks={songs} origin={{ kind: 'provider', name: title }} nav={nav} />
+          <SongList tracks={songs} origin={{ kind: 'provider', name: title }} nav={nav} onPick={onPick} />
         </section>
       )}
       {cards.length > 0 && (
         <Shelf label={title} head={<ShelfTitle title={title} subtitle={subtitle} />}>
           {cards.map((entry, i) => {
-            const { key, ...card } = cardOf(entry, nav);
-            return <SquareCard key={key} {...card} eager={i <= 3} />;
+            const { key, onOpen, ...card } = cardOf(entry, nav);
+            return <SquareCard key={key} {...card} eager={i <= 3} onOpen={() => {
+              onPick?.(entry);
+              onOpen();
+            }} />;
           })}
         </Shelf>
       )}

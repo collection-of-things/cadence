@@ -15,6 +15,8 @@ import appSource from '../App.tsx?raw';
 function visit(...to: Location[]): History {
   return to.reduce((history, next) => historyReducer(history, { kind: 'navigate', to: next }), INITIAL_HISTORY);
 }
+import { useInstantSearch } from '../search/instantSearch';
+import { selectedIndex, type PanelRow } from '../components/search/SearchPanel';
 import { SearchPage } from '../components/search/SearchPage';
 import { group, itemOf } from '../search/rank';
 import topBarSource from '../components/TopBar.tsx?raw';
@@ -86,6 +88,23 @@ async function makeSession(initial: PlaybackSnapshot) {
 }
 
 describe('catalog search handoff', () => {
+  it('keeps distinct catalog queries when folding would remove vowel signs', () => {
+    function Query({ text }: { text: string }) {
+      return useInstantSearch('apple-musickit', text).query;
+    }
+    expect(renderToStaticMarkup(<Query text=" दिल " />)).toBe('दिल');
+    expect(renderToStaticMarkup(<Query text="दाल" />)).toBe('दाल');
+  });
+
+  it('follows the chosen row through catalog reordering and avoids a different song on removal', () => {
+    const row = (id: string) => ({ kind: 'item', item: itemOf({ kind: 'song', track: track(id) }, 0.5) } as const);
+    const a = row('a'), b = row('b'), all: PanelRow = { kind: 'all' };
+    expect(selectedIndex([b, a, all], b.item.key)).toBe(0);
+    expect(selectedIndex([a, b, all], b.item.key)).toBe(1);
+    expect(selectedIndex([a, all], b.item.key)).toBe(1);
+    expect(selectedIndex([a, b, all], 'all')).toBe(2);
+  });
+
   it('shows songs even when no hit is strong enough for the featured card', () => {
     const all = [{ item: itemOf({ kind: 'song', track: track('unfeatured') }, 0.25), score: 0.2 }];
     const results = { query: 'test', all, sections: group(all), top: null, settled: true, error: null, retry() {} };

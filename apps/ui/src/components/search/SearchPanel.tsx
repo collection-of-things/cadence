@@ -30,6 +30,16 @@ const KIND_ICON: Record<SearchItem['kind'], (p: { size?: number }) => ReactNode>
 };
 
 export type PanelRow = { kind: 'item'; item: SearchItem; top?: boolean } | { kind: 'all' };
+export const rowKey = (row: PanelRow) => row.kind === 'all' ? 'all' : row.item.key;
+
+/** Keep a deliberate choice when the catalog replaces the local suggestions.
+ * If it disappeared, offer all results instead of playing another song. */
+export function selectedIndex(rows: PanelRow[], key: string | undefined): number {
+  if (!key) return 0;
+  const index = rows.findIndex((row) => rowKey(row) === key);
+  return index < 0 ? Math.max(0, rows.findIndex((row) => row.kind === 'all')) : index;
+}
+
 interface Group { kind: SearchItem['kind'] | 'top'; title: string; rows: PanelRow[] }
 
 /** The panel's groups for a query: the top hit, then a few rows per type in relevance order. */

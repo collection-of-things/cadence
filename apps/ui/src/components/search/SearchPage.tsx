@@ -12,7 +12,7 @@ import { CatalogSectionView, CatalogSkeleton, SignInButton, SongList, songsOf, t
 import { needsSignIn as failedOnSignIn, type SearchResults } from '../../search/instantSearch';
 import { KIND_LABEL, type Scored } from '../../search/rank';
 import { openEntry, playEntry } from '../../search/actions';
-import { useRecents } from '../../search/recents';
+import { rememberRecent, useRecents } from '../../search/recents';
 import { Fit, Highlight, subOf, Thumb, useTint } from './SearchPanel';
 import './search.css';
 
@@ -25,7 +25,7 @@ export function SearchPage({ route, text, results, nav }: { route: RouteId | nul
       <div className="stage-scroll home">
         <header className="page-head"><h1>Search</h1></header>
         {recents.length > 0 ? (
-          <CatalogSectionView title="Recent" entries={recents} nav={nav} />
+          <CatalogSectionView title="Recent" entries={recents} nav={nav} onPick={rememberRecent} />
         ) : (
           <EmptyState title={route ? `Search ${routeLabel(route)}` : 'Search the catalog'} body="Songs, artists, albums, playlists and radio." />
         )}
@@ -72,7 +72,7 @@ export function SearchPage({ route, text, results, nav }: { route: RouteId | nul
           {beside.length > 0 && (
             <div className="search-lead-songs">
               <h2 className="search-label">Songs</h2>
-              <SongList tracks={songsOf(beside.map((s) => s.item.entry))} origin={origin} nav={nav} />
+              <SongList tracks={songsOf(beside.map((s) => s.item.entry))} origin={origin} nav={nav} onPick={rememberRecent} />
             </div>
           )}
         </section>
@@ -81,7 +81,7 @@ export function SearchPage({ route, text, results, nav }: { route: RouteId | nul
         const rest = section.items.filter((s) => !shown.has(s.item.key));
         if (!rest.length) return null;
         const title = section.kind === 'song' && beside.length ? 'More Songs' : section.title;
-        return <CatalogSectionView key={section.kind} title={title} entries={rest.map((s) => s.item.entry)} nav={nav} />;
+        return <CatalogSectionView key={section.kind} title={title} entries={rest.map((s) => s.item.entry)} nav={nav} onPick={rememberRecent} />;
       })}
     </div>
   );

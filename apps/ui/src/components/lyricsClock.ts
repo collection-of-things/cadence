@@ -19,6 +19,12 @@ const STALL_MS = 250;
 /** On pause, a playhead this far ahead holds still instead of stepping back. */
 const PAUSE_HOLD_MS = 400;
 
+// A clock jump must also skip the line-by-line handoff used for overlapping vocals.
+export function clockJumped(target: number, time: number, previous: LyricsClock): boolean {
+  const elapsed = time - previous.time;
+  return elapsed > STALL_MS || Math.abs(target - (previous.position + elapsed)) > SNAP_MS;
+}
+
 /**
  * The lyrics' playhead for this frame. Position reports arrive in coarse,
  * slightly late steps, and following them directly made the lyrics jump
@@ -41,9 +47,8 @@ export function nextLyricsPosition(
   }
   const elapsed = time - previous.time;
   if (elapsed <= 0) return previous.position;
-  if (elapsed > STALL_MS) return target;
+  if (clockJumped(target, time, previous)) return target;
   const error = target - (previous.position + elapsed);
-  if (Math.abs(error) > SNAP_MS) return target;
   const correction = error * (1 - Math.exp(-elapsed / CATCH_UP_MS));
   const step = Math.min(elapsed * MAX_RATE, Math.max(elapsed * MIN_RATE, elapsed + correction));
   return previous.position + step;
