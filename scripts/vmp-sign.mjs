@@ -12,7 +12,7 @@
 //   pnpm vmp:sign           sign node_modules' Electron in place
 //   pnpm vmp:sign --check   report whether it is signed, change nothing
 //
-// Re-run after anything reinstalls Electron (a fresh `pnpm install`).
+// Dev launches use --auto with an existing Cadence EVS environment.
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,6 +24,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(join(root, "apps/desktop/package.json"));
 const binary = require("electron"); // path to the Electron executable
 const dist = process.platform === "darwin" ? resolve(binary, "../../../..") : dirname(binary);
+const auto = process.argv.includes("--auto");
 const checkOnly = process.argv.includes("--check");
 
 if (process.platform === "linux") {
@@ -42,6 +43,19 @@ if (!existsSync(dist) || !statSync(dist).isDirectory()) {
 const venvPython = join(homedir(), ".local/share/cadence/evs-venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const python =
   process.env.CADENCE_EVS_PYTHON ?? (existsSync(venvPython) ? venvPython : process.platform === "win32" ? "python" : "python3");
+if (auto && !checkOnly) {
+  // Use only an explicitly configured client or the dedicated Cadence venv.
+  if (!process.env.CADENCE_EVS_PYTHON && !existsSync(venvPython)) process.exit(0);
+  // EVS verifies first, then tries its local cache before requesting a signature.
+  // Never force a new request or prompt for credentials during app startup.
+  const env = { ...process.env, EVS_NO_ASK: "1" };
+  delete env.EVS_FORCE;
+  const result = spawnSync(python, ["-m", "castlabs_evs.vmp", "sign-pkg", dist], {
+    env, stdio: "ignore", timeout: 60_000,
+  });
+  process.exit(result.status ?? 1);
+}
+
 const run = (args) => spawnSync(python, ["-m", ...args], { stdio: "inherit" });
 const hasEvs = spawnSync(python, ["-c", "import castlabs_evs"], { stdio: "ignore" }).status === 0;
 if (!hasEvs) {

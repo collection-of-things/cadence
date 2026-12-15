@@ -42,17 +42,24 @@ Apple Music signs in and browses but every song is refused with
 "Apple Music refused the playback license" (`MEDIA_LICENSE`, -42585).
 Linux has no such requirement.
 
-One-time setup with your own (free) Castlabs EVS account, then sign:
+One-time setup with your own (free) Castlabs EVS account:
 
 ```bash
 python3 -m venv ~/.local/share/cadence/evs-venv      # Homebrew Python blocks global pip
 ~/.local/share/cadence/evs-venv/bin/python -m pip install --upgrade castlabs-evs
 ~/.local/share/cadence/evs-venv/bin/python -m castlabs_evs.account signup   # or: account reauth
-pnpm vmp:sign                            # signs node_modules' Electron in place
-pnpm vmp:sign --check                    # verify
+pnpm dev
 ```
 
-Re-run `pnpm vmp:sign` whenever Electron is reinstalled.
+On macOS and Windows, the desktop launcher uses the dedicated EVS environment
+above or `CADENCE_EVS_PYTHON` to check Electron on startup. After a reinstall,
+EVS reuses a cached signature when possible. Otherwise it can upload the
+Electron binary to Castlabs for signing using your saved login. Set
+`CADENCE_VMP_AUTO_SIGN=0` to skip this step.
+
+If signing fails, Cadence still starts. Run `pnpm vmp:sign` for diagnostics,
+reauthenticate with the EVS client if needed, then run `pnpm vmp:sign --check`
+and restart Cadence.
 
 ## Audio-reactive lyrics
 

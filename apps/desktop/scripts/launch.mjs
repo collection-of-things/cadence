@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -9,6 +9,16 @@ const env = { ...process.env };
 // These settings belong to a parent Electron app, not to Cadence.
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.CHROME_DESKTOP;
+
+// Sign before computing the macOS clone stamp so this launch picks up a
+// restored signature. Local playback must still work offline or without EVS.
+if (["darwin", "win32"].includes(process.platform) && env.CADENCE_VMP_AUTO_SIGN !== "0") {
+  const signer = fileURLToPath(new URL("../../../scripts/vmp-sign.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [signer, "--auto"], { env, stdio: ["ignore", "inherit", "inherit"] });
+  if (result.status !== 0) {
+    console.warn("[launch] Continuing without verified DRM playback. Run pnpm vmp:sign for diagnostics.");
+  }
+}
 
 /**
  * macOS names the Dock icon and the menu bar after the app bundle, not
