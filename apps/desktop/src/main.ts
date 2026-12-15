@@ -274,7 +274,7 @@ async function main(): Promise<void> {
   const registered = new Set(["local"]);
   for (const adapter of createProviderAdapters({
     graph: audioClient,
-    apple: { contextRate: appleContextRate },
+    apple: { contextRate: appleContextRate, lyricAudio: process.env.CADENCE_APPLE_LYRIC_AUDIO !== "0" },
     spotify: {
       getCredentials: async () => {
         const username = process.env.CADENCE_SPOTIFY_USERNAME;

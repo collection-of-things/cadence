@@ -54,6 +54,17 @@ pnpm vmp:sign --check                    # verify
 
 Re-run `pnpm vmp:sign` whenever Electron is reinstalled.
 
+## Audio-reactive lyrics
+
+Word-synced lyrics use the music’s frequency levels to vary the lift and glow
+of sung words. Cadence processes these levels in memory and saves no audio.
+When levels are unavailable or reduced motion is enabled, lyrics follow the
+timing file alone.
+
+Apple Music uses Web Audio for this effect by default. Set
+`CADENCE_APPLE_LYRIC_AUDIO=0` to disable analysis and keep direct playback
+when EQ is flat and no context rate is configured.
+
 ## Verification
 
 For real Electron UI, playback/audio, restore, and authenticated Apple Music

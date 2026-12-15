@@ -89,6 +89,8 @@ export interface CadenceApi {
 
   // --- lyrics -------------------------------------------------------------------
   lyrics: {
+    /** Local playback levels, available only on routes with an audio graph. */
+    onSpectrum?(cb: (frame: Extract<CoordinatorEvent, { kind: "fft" }>) => void): () => void;
     /**
      * Best lyrics for a track across sources: the route's own provider first
      * (Apple Music), then LRCLIB. Resolves null when no source has any.

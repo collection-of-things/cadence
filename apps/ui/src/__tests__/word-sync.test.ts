@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pairKern } from '../components/kern';
-import { CONSONANT_MS, holdWeight, isVowel, letterSweeps, lyricDurationMs, looksEnglish, silentEWord, opensPhrase, ordered, soundOf, sungGroups, swellPoses, vowelRuns } from '../components/wordSync';
+import { CONSONANT_MS, holdWeight, isVowel, letterSweeps, lyricDurationMs, looksEnglish, silentEWord, opensPhrase, ordered, REST, soundOf, sungGroups, SungLine, swellPoses } from '../components/wordSync';
 
 const w = (text: string, start: number, end: number) => ({ text, start, end });
 
@@ -109,10 +109,16 @@ describe('letterSweeps', () => {
     const win = letterSweeps(0, 2000, night, 4);
     expect(win[0]!.own).toBeCloseTo(CONSONANT_MS);
     expect(win[1]!.own).toBeCloseTo(2000 - 4 * CONSONANT_MS);
-    // "ght" lights in the note's last ~250ms
-    expect(win[2]!.reach).toBeGreaterThan(2000 - 250);
-    expect(win.at(-1)!.done).toBeCloseTo(2000);
-    // the soft edge doesn't spill onto "g" while the voice holds the "i"
+    // The entire ending glides smoothly into the hold, with a single release.
+    expect(win[2]!.reach).toBeGreaterThan(win[1]!.reach);
+    expect(win.at(-1)!.done).toBeGreaterThan(500);
+    expect(win.at(-1)!.done).toBeLessThan(750);
+    expect(win.every(s => s.sustain?.end === 2000)).toBe(true);
+    // An unheld word (<= 700ms) keeps its full natural sweep without premature compression.
+    const unheld = letterSweeps(0, 600, night, 4);
+    expect(unheld.at(-1)!.done).toBeCloseTo(600);
+    expect(unheld.every(s => !s.sustain)).toBe(true);
+    // Even on a compressed sweep the mask doesn't spill ahead of the edge.
     expect(win[2]!.from).toBeGreaterThanOrEqual(win[2]!.reach - 90 - 1e-9);
     expect(win[1]!.to).toBeLessThanOrEqual(win[1]!.done + 90 + 1e-9);
     // the consonant before the held vowel lights in its own 70ms, not across the vowel
@@ -120,6 +126,19 @@ describe('letterSweeps', () => {
     // a quick syllable keeps every letter's even share: nothing to hold
     const quick = letterSweeps(0, 200, night, 4);
     expect(quick.map((x) => x.own).every((t) => t < CONSONANT_MS)).toBe(true);
+  });
+
+  it('does not stall on the vowel and then rush through a wide ending', () => {
+    const widths = [10, 6, 12, 10, 8];
+    const boxes = [...'night'].map((ch, i) => ({
+      x: widths.slice(0, i).reduce((sum, n) => sum + n, 0), width: widths[i]!, sound: soundOf(ch, i === 0),
+    }));
+    for (const duration of [450, 600, 700, 820, 1100, 2000]) {
+      const sweeps = letterSweeps(0, duration, boxes, 4);
+      const pace = sweeps.slice(1).map((s, i) => (s.done - s.reach) / widths[i + 1]!);
+      expect(Math.max(...pace)).toBeLessThanOrEqual(2 * Math.min(...pace) + 1e-6);
+      if (duration <= 700) expect(sweeps.at(-1)!.done).toBeCloseTo(duration);
+    }
   });
 
   it('holds a held word on its last vowel: "foreveeer"', () => {
@@ -320,39 +339,337 @@ describe('opensPhrase', () => {
 });
 
 describe('swellPoses', () => {
-  it('never puts two different poses at the same moment, however long the hold', () => {
-    for (let held = 480; held <= 2000; held += 5) {
-      const { frames } = swellPoses(1000, 1000 + held);
+  it('never puts two different poses at the same moment, avoids vertical stretching, and never snaps on short holds', () => {
+    for (let held = 160; held <= 2000; held += 5) {
+      const { frames, peak } = swellPoses(1000, 1000 + held);
       for (let i = 1; i < frames.length; i++) {
         expect(frames[i]!.at).toBeGreaterThan(frames[i - 1]!.at);
       }
+      // Even short sustains bloom smoothly rather than collapsing to a 1ms snap.
+      expect(peak - 1000).toBeGreaterThanOrEqual(Math.min(220, held * 0.45));
+      for (const k of frames) expect(String(k.transform)).not.toContain('scaleY(');
       // a mark riding beside it keeps its height but never grows
-      for (const k of swellPoses(1000, 1000 + held, false).frames) expect(String(k.transform)).not.toMatch(/scale\((?!1\))/);
+      for (const k of swellPoses(1000, 1000 + held, false).frames) {
+        expect(String(k.transform)).not.toContain('scaleY(');
+        expect(String(k.transform)).not.toMatch(/scale\((?!1\))/);
+      }
       // the swell is gone (back on the ordinary lift) soon after the voice moves on
       expect(frames.at(-1)!.transform).toBe('translateY(0em) scale(1)');
-      expect(frames.at(-1)!.at).toBeLessThanOrEqual(1000 + held + 200);
+      if (held >= 480) expect(frames.at(-1)!.at).toBeLessThanOrEqual(1000 + held + 200);
+    }
+    // Kerning-preserving horizontal shift and wave-carried entry stay monotonic and return to rest.
+    const shifted = swellPoses(1000, 2000, true, 1, 0.5, 860);
+    expect(shifted.begin).toBe(860);
+    expect(shifted.frames[0]!.at).toBe(860);
+    expect(String(shifted.frames[1]!.transform)).toMatch(/translateX\([\d.]+em\) scale\(1\.045\)/);
+    expect(shifted.frames.at(-1)!.transform).toBe('translateY(0em) translateX(0em) scale(1)');
+  });
+});
+
+describe('sustained endings', () => {
+  function phrase(text: string, duration = 1500, english = true) {
+    return letterSweeps(0, duration, [...text].map((ch, i) => ({
+      x: i * 10, width: 10, sound: soundOf(ch, i === 0), silentE: ch === 'e', y: ch === 'y',
+    })), 4, { english, word: text });
+  }
+
+  it('keeps the prefix steady and the whole ending together, including its consonants', () => {
+    for (const [text, suffix] of [['cheerleader', 'der'], ['addicted', 'ted'], ['wanted', 'ted'],
+      ['you', 'you'], ['loved', 'loved'], ['times', 'times'], ['fair!', 'fair!']] as const) {
+      const sweeps = phrase(text, 1800);
+      const held = sweeps.slice(-suffix.length);
+      expect(sweeps.slice(0, -suffix.length).every(s => !s.sustain)).toBe(true);
+      expect(held[0]!.sustain?.amount).toBeGreaterThan(0);
+      expect(held.every(s => s.sustain === held[0]!.sustain)).toBe(true);
+      expect(held[0]!.sustain!.end).toBe(1800);
+      for (const s of held) {
+        if (s.sound !== 'silent') expect(s.reach).toBeLessThanOrEqual(s.sustain!.start + 1e-6);
+      }
+    }
+  });
+
+  it('keeps the silky rolling wave across a mildly held word like "hearts"', () => {
+    const sweeps = phrase('hearts', 870);
+    // Mid-word (~494ms), the edge is still gliding through the word rather than finished early.
+    expect(sweeps.at(-1)!.done).toBeGreaterThan(720);
+    expect(sweeps[3]!.reach).toBeGreaterThan(450);
+  });
+
+  it('shares stress across vowel pairs and preserves pronounced inflections', () => {
+    expect(phrase('need', 960)[1]!.sustain!.amount).toBeCloseTo(phrase('but', 960)[1]!.sustain!.amount);
+    expect(phrase('kisses')[4]!.sound).toBe('vowel');
+    expect(phrase('times', 1500, false)[3]!.sound).toBe('vowel');
+    expect(phrase('loved')[3]!.sound).toBe('consonant');
+    expect(isVowel('й', false)).toBe(false);
+    expect(isVowel('и', false)).toBe(true);
+  });
+
+  it('never guesses a stress for punctuation, unmodelled syllables or short calls', () => {
+    for (const text of ['…', '愛してる', '사랑해', '!!!']) {
+      expect(phrase(text).every(s => !s.sustain)).toBe(true);
+    }
+    expect(phrase('night', 350).every(s => !s.sustain)).toBe(true);
+    expect(sungGroups([w('明日も晴れるかな', 0, 3000)])[0]![0]!.wrap).toBe(true);
+  });
+
+  it('keeps the order of the visual sweep across the transition into a hold', () => {
+    for (const text of ['night', 'two', 'forever', 'time', '“echo!”', 'sky']) {
+      for (const duration of [0, 7, 310, 699, 701, 950, 1400, 4093]) {
+        const sweeps = phrase(text, duration);
+        sweeps.forEach((s, i) => {
+          if (i) expect(s.reach).toBeGreaterThanOrEqual(sweeps[i - 1]!.reach);
+          expect(s.to).toBeGreaterThanOrEqual(s.from);
+          expect(s.frames.every(k => Number.isFinite(k.offset ?? 0))).toBe(true);
+        });
+      }
     }
   });
 });
 
-describe('vowelRuns', () => {
-  const boxesOf = (word: string) => [...word].map((ch, i) => ({ x: i * 10, width: 10, sound: soundOf(ch, i === 0), silentE: ch === 'e', y: ch === 'y' }));
+describe('SungLine motion, glow, reduced motion and release', () => {
+  interface RecordedAnim {
+    target: MockEl;
+    frames: Keyframe[];
+    options: KeyframeAnimationOptions;
+    playState: AnimationPlayState;
+    currentTime: number;
+    playbackRate: number;
+    startTime: number | null;
+    id: string;
+    cancelled: boolean;
+    pause(): void;
+    persist(): void;
+    cancel(): void;
+  }
 
-  it('swells a held "you" on its "ou" alone: the leading y is a consonant', () => {
-    const sweeps = letterSweeps(0, 1500, boxesOf('you'), 4);
-    const runs = vowelRuns(sweeps);
-    expect(runs[0]).toBe(sweeps[0]);
-    expect(runs[0]!.own).toBeLessThanOrEqual(70);
-    // "o" and "u" each begin when the fill reaches them, and settle together
-    expect(runs[1]!.reach).toBe(sweeps[1]!.reach);
-    expect(runs[2]!.reach).toBe(sweeps[2]!.reach);
-    expect(runs[1]!.reach).toBeGreaterThan(0);
-    expect(runs[1]!.done).toBe(runs[2]!.done);
-    expect(runs[1]!.own).toBeCloseTo(1500 - runs[0]!.own);
+  interface MockEl {
+    dataset: Record<string, string | undefined>;
+    classList: { add(...c: string[]): void; remove(...c: string[]): void; has(c: string): boolean };
+    offsetLeft: number;
+    offsetWidth: number;
+    children: MockEl[];
+    attrs: Set<string>;
+    anims: RecordedAnim[];
+    hasAttribute(name: string): boolean;
+    querySelectorAll(sel: string): MockEl[];
+    getAnimations(): RecordedAnim[];
+    animate(frames: Keyframe[], options?: KeyframeAnimationOptions): RecordedAnim;
+  }
+
+  function makeEl(opts: { text?: string; left?: number; width?: number; attrs?: string[]; children?: MockEl[]; letter?: boolean } = {}): MockEl {
+    const classes = new Set<string>();
+    const attrs = new Set(opts.attrs ?? []);
+    const anims: RecordedAnim[] = [];
+    const el: MockEl = {
+      dataset: {
+        ...(opts.text !== undefined ? { t: opts.text } : {}),
+        ...(opts.letter ? { c: '' } : {}),
+      },
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        has: (c) => classes.has(c),
+      },
+      offsetLeft: opts.left ?? 0,
+      offsetWidth: opts.width ?? 16,
+      children: opts.children ?? [],
+      attrs,
+      anims,
+      hasAttribute: (name) => attrs.has(name),
+      querySelectorAll(sel: string) {
+        if (sel === '[data-w]') return el.children;
+        if (sel === '[data-c]') return el.children.filter((c) => c.dataset.c !== undefined);
+        return el.children.flatMap((u) => (u.children.length ? u.children : [u]));
+      },
+      getAnimations() {
+        return [...anims, ...el.children.flatMap((c) => c.getAnimations())];
+      },
+      animate(frames, options = {}) {
+        const rec: RecordedAnim = {
+          target: el,
+          frames,
+          options,
+          playState: 'running',
+          currentTime: 0,
+          playbackRate: 1,
+          _startTime: 0 as number | null,
+          get startTime() { return this._startTime; },
+          set startTime(v: number | null) {
+            this._startTime = v;
+            if (v !== null) {
+              rec.playState = 'running';
+              rec.currentTime = Number(document.timeline.currentTime ?? 0) - v;
+            }
+          },
+          id: '',
+          cancelled: false,
+          pause() { rec.playState = 'paused'; },
+          persist() {},
+          cancel() { rec.cancelled = true; rec.playState = 'idle'; },
+        } as RecordedAnim & { _startTime: number | null };
+        anims.push(rec);
+        return rec;
+      },
+    };
+    return el;
+  }
+
+  function buildLine(words: { text: string; start: number; end: number }[]) {
+    let x = 0;
+    const units = words.map((word) => {
+      const body = word.text.trimEnd();
+      const letters = [...body];
+      if (letters.length === 1) {
+        const unit = makeEl({ text: body, left: x, width: 16 });
+        x += 24;
+        return unit;
+      }
+      const chs = letters.map((ch) => {
+        const c = makeEl({ text: ch, left: x, width: 16, letter: true });
+        x += 16;
+        return c;
+      });
+      x += 8;
+      return makeEl({ children: chs });
+    });
+    return makeEl({ children: units });
+  }
+
+  function withDom<T>(fn: () => T): T {
+    const prevStyle = globalThis.getComputedStyle;
+    const prevDoc = globalThis.document;
+    globalThis.getComputedStyle = (() => ({
+      fontSize: '32px',
+      transform: 'matrix(1.04, 0, 0, 1.04, 0, -5)',
+      opacity: '0.4',
+      getPropertyValue: (prop: string) => (prop === '--t-lyric' ? '810ms' : prop === '--lyric-edge' ? '0.45' : prop === '--lyric-bleed' ? '0.1' : ''),
+    })) as unknown as typeof getComputedStyle;
+    globalThis.document = { timeline: { currentTime: 0 } } as unknown as Document;
+    try {
+      return fn();
+    } finally {
+      globalThis.getComputedStyle = prevStyle;
+      globalThis.document = prevDoc;
+    }
+  }
+
+  it('keeps silky wave lift, restrained glow, and wave-carried uniform swell across held endings', () => {
+    withDom(() => {
+      const words = [w('Her ', 0, 260), w('love,', 260, 1660)];
+      const line = buildLine(words);
+      const delivery = new Map([[words[0]!, { speed: 1, accent: 0 }], [words[1]!, { speed: 0, accent: 0.9 }]]);
+      const sung = new SungLine(line as unknown as HTMLElement, words, false, undefined, true, delivery);
+
+      const anims = line.getAnimations();
+      // Even at speed = 1, letter lifts stay >= 240ms so neighbours overlap as a wave.
+      const rapidLifts = line.children[0]!.children.flatMap((c) => c.anims.filter((a) => !a.options.pseudoElement && a.options.composite !== 'add'));
+      expect(rapidLifts.every((a) => Number(a.options.duration) >= 240)).toBe(true);
+
+      // Glow stays subtle and legible (no washed-out 0.9+ glare).
+      const glowMax = Math.max(
+        ...anims
+          .filter((a) => a.options.pseudoElement === '::before')
+          .flatMap((a) => a.frames.map((f) => Number(f.opacity ?? 0))),
+      );
+      expect(glowMax).toBeLessThanOrEqual(0.55);
+
+      // Held "love," enters swell progressively left-to-right, converges on one shared crest,
+      // uses uniform scale (no scaleY), and shifts comma without scaling it.
+      const loveLetters = line.children[1]!.children;
+      const swells = loveLetters.map((c) => c.anims.find((a) => !a.options.pseudoElement && a.options.composite === 'add')!);
+      expect(swells.every(Boolean)).toBe(true);
+      const delays = swells.slice(0, 4).map((a) => Number(a.options.delay));
+      for (let i = 1; i < delays.length; i++) expect(delays[i]!).toBeGreaterThanOrEqual(delays[i - 1]!);
+      const peaks = swells.map((a) => Number(a.options.delay) + Number(a.options.duration) * Number(a.frames[1]!.offset));
+      for (const p of peaks) expect(p).toBeCloseTo(peaks[0]!, 3);
+      for (const a of swells) {
+        for (const f of a.frames) expect(String(f.transform)).not.toContain('scaleY(');
+      }
+      // Punctuation "," rides the horizontal shift without scaling.
+      expect(String(swells[4]!.frames[1]!.transform)).toMatch(/translateX\([\d.]+em\) scale\(1\)/);
+
+      sung.release(false);
+    });
   });
 
-  it('keeps a silent final e out of the run before it', () => {
-    const runs = vowelRuns(letterSweeps(0, 1500, boxesOf('love'), 4));
-    expect(runs[1]!.done).toBeLessThan(runs[3]!.reach + 1e-9);
+  it('adds subtle vertical buoyancy on accented non-held words and obeys reduced motion', () => {
+    withDom(() => {
+      const words = [w('glow', 0, 520)];
+      const delivery = new Map([[words[0]!, { speed: 0, accent: 0.9 }]]);
+      const line = buildLine(words);
+      const sung = new SungLine(line as unknown as HTMLElement, words, false, 0, true, delivery);
+      const floats = line.children[0]!.children.map((c) => c.anims.find((a) => !a.options.pseudoElement && a.options.composite === 'add'));
+      expect(floats.every(Boolean)).toBe(true);
+      for (const a of floats) {
+        expect(String(a!.frames[1]!.transform)).toMatch(/^translateY\(-0\.0\d+em\)$/);
+      }
+      sung.release(false);
+
+      // Reduced motion: only step fills on ::after, no movement or glow.
+      const reducedLine = buildLine(words);
+      const reducedSung = new SungLine(reducedLine as unknown as HTMLElement, words, true, 0, true, delivery);
+      const reducedAnims = reducedLine.getAnimations();
+      expect(reducedAnims.length).toBeGreaterThan(0);
+      expect(reducedAnims.every((a) => a.options.pseudoElement === '::after' && a.options.easing === 'steps(1, jump-start)')).toBe(true);
+      reducedSung.release(false);
+    });
+  });
+
+  it('keeps the fill, lift and glow on one timeline through corrections, pauses and seeks', () => {
+    withDom(() => {
+      const words = [w('night', 1000, 2600)];
+      const line = buildLine(words);
+      const sung = new SungLine(line as unknown as HTMLElement, words, false);
+      const tracks = line.getAnimations();
+      expect(tracks.length).toBeGreaterThan(10);
+      for (const position of [1040, 1042, 1150]) {
+        sung.sync(position, true);
+        for (const a of tracks) {
+          expect(a.startTime).toBe(1000 - position);
+          expect(a.playbackRate).toBe(1);
+        }
+      }
+      sung.sync(1150, false);
+      expect(tracks.every(a => a.playState === 'paused' && a.currentTime === 150)).toBe(true);
+      sung.sync(1150, true);
+      expect(tracks.every(a => a.playState === 'running')).toBe(true);
+      sung.sync(1005, true, true);
+      expect(tracks.every(a => a.currentTime === 5)).toBe(true);
+      sung.release(false);
+    });
+  });
+
+  it('hands off smoothly on release(true) without duplicating work and cancels cleanly on release(false)', () => {
+    withDom(() => {
+      const words = [w('night', 0, 1600)];
+      const line = buildLine(words);
+      const sung = new SungLine(line as unknown as HTMLElement, words, false, undefined, true);
+      sung.sync(200, true, true);
+      const before = new Set(line.getAnimations());
+      sung.release(true);
+      expect(sung.releasing).toBe(true);
+      expect(line.classList.has('leaving')).toBe(true);
+      // Running ::after sweeps keep the same pace during handoff.
+      const runningAfter = [...before].filter((x) => x.options.pseudoElement === '::after' && x.playState === 'running');
+      expect(runningAfter.length).toBeGreaterThan(0);
+      for (const a of runningAfter) expect(a.playbackRate).toBe(1);
+      // Second animated release is a no-op (no duplicate animations).
+      const afterFirstRelease = line.getAnimations().length;
+      expect(afterFirstRelease).toBeGreaterThan(before.size);
+      sung.release(true);
+      expect(line.getAnimations().length).toBe(afterFirstRelease);
+      // Takeover animations head cleanly to REST / opacity 0.
+      const added = line.getAnimations().filter((a) => !before.has(a));
+      const moveOut = added.filter((a) => !a.options.pseudoElement);
+      expect(moveOut.length).toBeGreaterThan(0);
+      expect(moveOut.every((a) => a.frames.at(-1)!.transform === REST)).toBe(true);
+
+      // Seek cancellation cuts immediately and clears classes.
+      sung.release(false);
+      expect(sung.releasing).toBe(false);
+      expect(line.classList.has('sing')).toBe(false);
+      expect(line.classList.has('leaving')).toBe(false);
+      expect(line.getAnimations().every((a) => a.cancelled)).toBe(true);
+    });
   });
 });

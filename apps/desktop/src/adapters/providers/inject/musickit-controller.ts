@@ -18,6 +18,7 @@
 export interface MusicKitAudioConfig {
   /** Web Audio context rate; null keeps the browser default. */
   readonly contextRate: number | null;
+  readonly lyricAudio?: boolean;
   readonly eqBands: readonly { freqHz: number; gainDb: number }[];
 }
 
@@ -114,7 +115,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
 
   // --- Web Audio graph ----------------------------------------------------
   // Routing an element into Web Audio cannot be undone, so the graph is
-  // built only once EQ or a context rate is asked for. Volume and the output
+  // used only for EQ, a requested context rate or live lyrics. Volume and the output
   // margin stay on mk.volume: Chromium applies the element's volume before
   // its audio enters the graph, so level is the same on either path.
   //   element -> source -> input -> dry ------------------> trim -> destination
@@ -148,7 +149,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   // The engine skips bands this close to 0 dB; so does the page.
   const audibleGain = g => Math.abs(g) > 0.01 ? g : 0;
   const eqActive = () => eqBands.some(b => audibleGain(b.gainDb) !== 0);
-  const wantGraph = () => requestedRate !== null || eqActive();
+  const wantGraph = () => requestedRate !== null || eqActive() ||
+    (audioConfig.lyricAudio === true && !!AudioCtor);
 
   function reportGraphError(message) {
     graph.error = message;
@@ -266,6 +268,39 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     }
   }
 
+  // A read-only branch before EQ. Match the native graph's 48 logarithmic
+  // bands. Only levels ever leave the player, never the audio samples.
+  function observeMusic(ctx, input) {
+    if (!audioConfig.lyricAudio || !ctx.createAnalyser) return;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.3;
+    const bins = new Float32Array(analyser.frequencyBinCount);
+    const waveform = new Float32Array(analyser.fftSize);
+    const edge = i => 20 * Math.pow(1000, i / 48) * analyser.fftSize / ctx.sampleRate;
+    const ranges = Array.from({length: 48}, (_, i) => [Math.floor(edge(i)), Math.min(bins.length, Math.ceil(edge(i + 1)))]);
+    input.connect(analyser);
+    const timer = setInterval(() => {
+      if (changingQueue || mk.playbackState !== STATES.playing || !mk.nowPlayingItem ||
+          graph.state !== 'attached' || ctx.state !== 'running') return;
+      try {
+        analyser.getFloatFrequencyData(bins);
+        analyser.getFloatTimeDomainData(waveform);
+        let peak = 0;
+        for (const sample of waveform) peak = Math.max(peak, Math.abs(sample));
+        const bands = ranges.map(([lo, hi]) => {
+          let db = -100;
+          for (let i = lo; i < hi; i++) if (bins[i] > db) db = bins[i];
+          return Math.min(0, db);
+        });
+        emit('spectrum', { playbackAttempt, nowPlayingId: String(mk.nowPlayingItem.id), bands, peak });
+      } catch (e) {
+        clearInterval(timer);
+        input.disconnect(analyser);
+      }
+    }, 50);
+  }
+
   function ensureContext() {
     if (graph.ctx) return graph.ctx;
     // Default rate unless asked: a sampleRate argument makes Chromium
@@ -291,6 +326,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       });
     } catch (e) {}
     applyEq(false);
+    // A missing or restricted analyser must never affect the output path.
+    try { observeMusic(ctx, graph.input); } catch (e) {}
     return ctx;
   }
 

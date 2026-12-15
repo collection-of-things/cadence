@@ -10,7 +10,7 @@ type Call = { api: string } | { setQueue: true; previewOnly: boolean; storefront
   | { seek: number } | { play: true } | { pause: true };
 type Item = { id: string; attributes: { durationInMillis: number }; playParams: { kind: string } };
 interface Controller {
-  play(spec: { type: "song" | "station"; id: string }, positionMs: number): Promise<Record<string, unknown>>;
+  play(spec: { type: "song" | "station"; id: string }, positionMs: number, attempt?: number): Promise<Record<string, unknown>>;
   pause(): Promise<boolean>;
   resume(): Promise<boolean>;
   seek(positionMs: number): Promise<boolean>;
@@ -54,6 +54,13 @@ function fakeWebAudio(faults: AudioFaults) {
     state = "running";
     currentTime = 0;
     destination = new FakeNode("destination");
+    createAnalyser() {
+      return Object.assign(new FakeNode("analyser"), {
+        frequencyBinCount: 1024,
+        getFloatFrequencyData(data: Float32Array) { data.fill(-Infinity); data[43] = -23; },
+        getFloatTimeDomainData(data: Float32Array) { data[0] = -0.125; },
+      });
+    }
     sources: { element: Element; node: FakeNode }[] = [];
     biquads: FakeBiquad[] = [];
     constructor(...args: unknown[]) {
@@ -511,7 +518,33 @@ const flat = EQ_FREQS.map(freqHz => ({ freqHz, gainDb: 0 }));
 const margin = 0.7943282347;
 
 describe("Apple Music Web Audio graph", () => {
-  it("leaves MusicKit's element alone until EQ or a context rate is asked for", async () => {
+  it("taps the playing graph without adding another audible route or sending samples", async () => {
+    const { ctl, webAudio, mk, tick, events } = await harness({ audio: { config: { lyricAudio: true } } });
+    await ctl.play(song, 0, 17);
+    mk.playbackState = 2;
+    tick();
+    mk.playbackState = 3;
+    tick();
+    const frames = events.filter(e => e.name === "spectrum");
+    expect(frames).toHaveLength(1);
+    const bands = Array(48).fill(-100);
+    bands[27] = -23; // 43 * 48 kHz / 2048 ≈ 1 kHz
+    expect(frames[0]?.data).toEqual({ nowPlayingId: "s1", playbackAttempt: 17, peak: 0.125, bands });
+    const ctx = webAudio.contexts[0]!;
+    expect(audibleRoutes(ctx.sources[0]!.node, ctx.destination)).toHaveLength(1);
+  });
+
+  it("skips analysis when Live is disabled even if EQ needs Web Audio", async () => {
+    const config = { lyricAudio: false, eqBands: [{ freqHz: 1000, gainDb: 3 }] };
+    const { ctl, mk, tick, events, lastState } = await harness({ audio: { config } });
+    await ctl.play(song, 0, 17);
+    mk.playbackState = 2;
+    tick();
+    expect(lastState().audioGraph).toBe("attached");
+    expect(events.some(e => e.name === "spectrum")).toBe(false);
+  });
+
+  it("leaves MusicKit's element alone when Live is off and no EQ or context rate is requested", async () => {
     const { ctl, webAudio, lastState } = await harness({ audio: { config: { eqBands: flat } } });
     await ctl.play(song, 0);
     expect(webAudio.constructorArgs).toEqual([]);

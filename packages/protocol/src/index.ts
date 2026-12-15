@@ -286,6 +286,7 @@ export interface RouteAdapter {
 }
 
 export type AdapterEvent =
+  | Extract<CoordinatorEvent, { kind: "fft" }>
   | {
       kind: "started";
       generationId: number;

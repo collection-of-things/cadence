@@ -229,9 +229,20 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       target.webContents.send(channel, payload);
     }
   };
+  // Keep high-rate frames off the general event bus and out of hidden views.
+  let spectrumTarget: Electron.WebContents | undefined;
+  const listen = (event: Electron.IpcMainEvent, enabled: unknown) => {
+    if (event.sender !== deps.mainWindow?.()?.webContents) return;
+    spectrumTarget = enabled === true ? event.sender : undefined;
+  };
+  ipcMain.on(C.lyricsListening, listen);
   const unsubCoordinator = coordinator.onEvent((e: CoordinatorEvent) => {
-    // The renderer ignores spectrum frames; skip the ~22Hz IPC traffic.
-    if (e.kind === "fft") return;
+    if (e.kind === "fft") {
+      if (spectrumTarget && !spectrumTarget.isDestroyed() && deps.mainWindow?.()?.isVisible()) {
+        spectrumTarget.send(C.lyricsSpectrum, e);
+      }
+      return;
+    }
     broadcast(C.event, e);
   });
   const unsubScan = library.onScanProgress((p) => {
@@ -241,6 +252,7 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     unsubRemote = remote.onStatus((s) => broadcast(C.remoteStatusEvent, s));
   }
   return () => {
+    ipcMain.removeListener(C.lyricsListening, listen);
     unsubCoordinator();
     unsubScan();
     unsubRemote();

@@ -87,3 +87,147 @@ describe('stepLine', () => {
     expect(stepLine(1, 4, true, false)).toBe(1);
   });
 });
+
+describe('word timing that includes the rest before the next onset', () => {
+  const calls = [23610, 24587, 26401, 30030, 32522, 33270];
+  const repeated = calls.slice(1).map((endMs, i) => ({
+    startMs: calls[i]!, endMs, text: i === 2 ? 'Call, ' : 'call ',
+  }));
+  const row = { startMs: calls[0]!, endMs: calls.at(-1)!, words: repeated };
+
+  it('finishes repeated calls before long gaps without moving any attack', () => {
+    const words = fromTimed([row], 'lrclib')[0]!.words!;
+    expect(words.map(w => w.start)).toEqual(calls.slice(0, -1));
+    expect(words[2]!.end - words[2]!.start).toBeLessThan(600);
+    expect(repeated[2]!.endMs).toBe(30030);
+    expect(words.at(-1)!.end).toBe(row.endMs);
+  });
+
+  it('leaves rapid calls, separate end stamps and other sources alone', () => {
+    for (const source of ['apple-music', 'netease'] as const) {
+      expect(fromTimed([row], source)[0]!.words![2]!.end).toBe(30030);
+    }
+    const words = repeated.map((w, i) => i === 2 ? { ...w, endMs: 29000 } : w);
+    expect(fromTimed([{ ...row, words }], 'lrclib')[0]!.words![2]!.end).toBe(29000);
+    const quick = repeated.map((w, i) => ({ ...w, startMs: i * 100, endMs: (i + 1) * 100 }));
+    expect(fromTimed([{ startMs: 0, endMs: 500, words: quick }], 'lrclib')[0]!.words!.map(w => w.end))
+      .toEqual([100, 200, 300, 400, 500]);
+  });
+
+  it('leaves a rest after a padded line ending, preserving the next line and backing voice', () => {
+    const words = ['one ', 'two ', 'three ', 'stop'].map((text, i) =>
+      ({ text, startMs: i * 200, endMs: i === 3 ? 2200 : (i + 1) * 200 }));
+    const lines = fromTimed([
+      { startMs: 0, endMs: 2200, words, background: [words[3]!] },
+      { startMs: 2200, endMs: 2500, words: [{ text: 'next', startMs: 2200, endMs: 2500 }] },
+    ], 'lrclib');
+    expect(lines[0]!.words![3]!.end).toBeLessThan(1350);
+    expect(lines[0]!.bg![0]!.end).toBe(2200);
+    expect(lines[1]!.time).toBe(2200);
+  });
+});
+
+describe('LRCLIB refrain alignment', () => {
+  const row = (startMs: number, endMs: number, texts: string[]) => {
+    const at = (i: number) => startMs + Math.round((endMs - startMs) * i / texts.length);
+    return { startMs, endMs, words: texts.map((text, i) => ({ text, startMs: at(i), endMs: at(i + 1) })) };
+  };
+  const calls = row(14640, 19120, Array(8).fill('go '));
+  const raw = [14600, 15080, 15530, 16000, 16420, 16900, 17340, 17780, 18130]
+    .map(t => '[00:' + (t / 1000).toFixed(2) + ']Go').join('\n');
+
+  it('recovers missing attacks and groups them into readable rows', () => {
+    const aligned = fromTimed([calls], 'lrclib', raw);
+    expect(aligned.map(l => l.time)).toEqual([14600, 16900]);
+    expect(aligned.flatMap(l => l.words!.map(w => w.start)))
+      .toEqual([14600, 15080, 15530, 16000, 16420, 16900, 17340, 17780, 18130]);
+  });
+
+  it('keeps the word file when cues are sparse, unrelated, or from another source', () => {
+    const before = fromTimed([calls], 'lrclib');
+    expect(fromTimed([calls], 'lrclib', raw.replaceAll('Go', 'No'))).toEqual(before);
+    expect(fromTimed([calls], 'lrclib', raw.split('\n').slice(1).join('\n'))).toEqual(before);
+    expect(fromTimed([calls], 'apple-music', raw)).toEqual(fromTimed([calls]));
+  });
+
+  it('keeps overlapping lead words and times the repeated backing voice separately', () => {
+    const middle = row(2000, 4000, ['a ', 'different ', 'line']);
+    const lines = fromTimed([row(0, 2000, Array(3).fill('go ')), middle, row(4000, 6000, Array(3).fill('go '))],
+      'lrclib', '[00:02.00]Go\n[00:02.00](a)\n[00:02.50]Go\n[00:03.00]Go, go');
+    expect(lines[1]!.text).toBe('a different line');
+    expect(lines[1]!.bg?.map(w => w.start)).toEqual([2000, 2500, 3000, 3500]);
+  });
+});
+
+describe('line-ending delivery speed', () => {
+  const verse = (pace: number, tail: number, gap: number) => {
+    const words = ['one ', 'more ', 'quick ', 'step ', 'back'].map((text, i) => ({
+      text, startMs: i * pace, endMs: i * pace + (i === 4 ? tail : pace),
+    }));
+    const endMs = words[4]!.endMs;
+    const startMs = endMs + gap;
+    return [{ startMs: 0, endMs, words },
+      { startMs, endMs: startMs + 300, words: [{ startMs, endMs: startMs + 300, text: 'next' }] }];
+  };
+
+  it('follows quick words even across a small row gap or at the end of a track', () => {
+    for (const rows of [verse(200, 1640, 120), verse(200, 1640, 0).slice(0, 1)]) {
+      const last = fromTimed(rows, 'lrclib')[0]!.words!.at(-1)!;
+      expect(last.start).toBe(800);
+      expect(last.end - last.start).toBeLessThan(300);
+    }
+  });
+
+  it('keeps a slow delivery, independently timed rest, and provider end stamps', () => {
+    expect(fromTimed(verse(500, 600, 0), 'lrclib')[0]!.words!.at(-1)!.end).toBe(2600);
+    expect(fromTimed(verse(200, 1600, 900), 'lrclib')[0]!.words!.at(-1)!.end).toBe(2400);
+    expect(fromTimed(verse(200, 1600, 0), 'apple-music')[0]!.words!.at(-1)!.end).toBe(2400);
+  });
+});
+
+describe('pauses inside a line', () => {
+  const bursts = (times: number[]) => ({
+    startMs: times[0]!,
+    endMs: times.at(-1)!,
+    words: times.slice(1).map((endMs, i) => ({
+      startMs: times[i]!, endMs, text: ['one ', 'step ', 'two ', 'steps ', 'go ', 'back ', 'a ', 'beat'][i]!,
+    })),
+  });
+
+  it('finishes short phrases inside the rest without advancing the next attack', () => {
+    const row = bursts([113860, 114200, 114860, 115020, 115680, 115880, 116560, 116760, 117340]);
+    const next = bursts([117370, 117587]);
+    const words = fromTimed([row, next], 'lrclib')[0]!.words!;
+    expect(words.map(w => w.start)).toEqual(row.words.map(w => w.startMs));
+    for (const [i, w] of words.entries()) {
+      if (i % 2) expect(w.end - w.start).toBeLessThan(300);
+      else expect(w.end).toBe(row.words[i]!.endMs);
+    }
+    expect(fromTimed([row, next], 'apple-music')[0]!.words![1]!.end).toBe(114860);
+  });
+
+  it('preserves isolated holds, explicit gaps and slow sustained words', () => {
+    const row = bursts([0, 200, 860, 1060, 1720, 1910]);
+    row.words[1]!.endMs = 720;
+    expect(fromTimed([row], 'lrclib')[0]!.words!.map(w => w.end)).toEqual([200, 720, 1060, 1720, 1910]);
+    const slow = bursts([0, 500, 1160, 1670, 2320, 2820]);
+    expect(fromTimed([slow], 'lrclib')[0]!.words!.map(w => w.end)).toEqual([500, 1160, 1670, 2320, 2820]);
+  });
+});
+
+it('protects slow sustains and long words inside a fast phrase', () => {
+  const row = (durations: number[], words: string[]) => {
+    let endMs = 0;
+    const timed = durations.map((ms, i) => {
+      const startMs = endMs;
+      endMs += ms;
+      return { text: words[i]! + ' ', startMs, endMs };
+    });
+    return fromTimed([{ startMs: 0, endMs, words: timed }], 'lrclib')[0]!.words!;
+  };
+  const slow = row([500, 500, 500, 2400], ['slow', 'and', 'stay', 'here']);
+  expect(slow.at(-1)!.end).toBe(3900);
+  const quick = row([190, 680, 210, 630, 200], ['a', 'celebration', 'a', 'melody', 'now']);
+  expect(quick[1]!.end).toBe(870);
+  expect(quick[3]!.end).toBe(1710);
+});

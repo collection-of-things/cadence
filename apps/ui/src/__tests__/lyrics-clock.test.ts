@@ -1,54 +1,89 @@
 import { describe, expect, it } from 'vitest';
 import { stepLine } from '../components/lyricLines';
-import { clockJumped, nextLyricsPosition, type LyricsClock } from '../components/lyricsClock';
+import { advanceLyricsClock, type LyricsClock } from '../components/lyricsClock';
 
-/** Run frames 1/120 s apart against a reported clock; returns every position shown. */
-function run(report: (frame: number, time: number) => number, frames: number, start: LyricsClock = { position: 0, time: 0, revision: 1 }) {
-  const shown: number[] = [];
-  let clock = start;
-  for (let f = 1; f <= frames; f++) {
-    const time = start.time + f * (1000 / 120);
-    const position = nextLyricsPosition(report(f, time), time, clock, true, 1);
-    shown.push(position);
-    clock = { position, time, revision: 1 };
-  }
-  return shown;
-}
+const report = (time: number, error = 0, playing = true, seekRevision = 1) => ({
+  positionMs: 10_000 + time + error, playing, atMs: time, durationMs: 60_000, seekRevision,
+});
+const start = advanceLyricsClock(undefined, report(0), 0, 0);
 
 describe('lyrics clock', () => {
+  it('keeps the original pace through isolated late or early reports regardless of their duration', () => {
+    for (const hz of [60, 120]) {
+      let clock = start;
+      let sample = report(0);
+      for (let f = 1; f <= hz * 4; f++) {
+        const time = f * 1000 / hz;
+        if (f % (hz / 2) === 0) {
+          sample = report(time, [0, -240, 0, 210][Math.floor(time / 500) % 4]);
+        }
+        clock = advanceLyricsClock(clock, sample, time, time);
+        expect(clock.position).toBeCloseTo(10_000 + time);
+        expect(clock.jumped).toBe(false);
+      }
+    }
+  });
+
   it('never runs backwards when reports step back and forth', () => {
-    // A clock that reads a whole second late every other second.
-    const shown = run((_, time) => time - (Math.floor(time / 1000) % 2 === 0 ? 0 : 900), 600);
-    for (let i = 1; i < shown.length; i++) expect(shown[i]!).toBeGreaterThan(shown[i - 1]!);
+    let clock = start;
+    for (let f = 1; f <= 600; f++) {
+      const time = f * 1000 / 120;
+      const error = Math.floor(time / 1000) % 2 === 0 ? 0 : -900;
+      const next = advanceLyricsClock(clock, report(time, error), time, time);
+      expect(next.position).toBeGreaterThan(clock.position);
+      expect(next.position - clock.position).toBeLessThanOrEqual(1.04 * 1000 / 120 + 1e-8);
+      clock = next;
+    }
   });
 
-  it('keeps an even pace and converges on a steady clock', () => {
-    // Shown 300 ms behind a clock that is otherwise exact.
-    const shown = run((_, time) => time, 240, { position: -300, time: 0, revision: 1 });
-    const last = shown[shown.length - 1]!;
-    expect(Math.abs(last - 2000)).toBeLessThan(5);
-    // Catching up never exceeds double speed.
-    for (let i = 1; i < shown.length; i++) expect(shown[i]! - shown[i - 1]!).toBeLessThanOrEqual((2 * 1000) / 120 + 1e-9);
+  it('tracks sustained drift within four percent and ignores millisecond noise', () => {
+    for (const delta of [-50, 50]) {
+      let clock = start;
+      for (let time = 10; time <= 3000; time += 10) {
+        const next = advanceLyricsClock(clock, report(time, delta), time, time);
+        expect(Math.abs(next.position - clock.position - 10)).toBeLessThanOrEqual(0.400001);
+        clock = next;
+      }
+      expect(Math.abs(clock.position - (13_000 + delta))).toBeLessThanOrEqual(3);
+    }
   });
 
-  it('jumps straight to seeks, skips and stalls', () => {
-    const prev = { position: 10_000, time: 0, revision: 1 };
-    expect(nextLyricsPosition(2_000, 8, prev, true, 2)).toBe(2_000); // a seek from the app
-    expect(nextLyricsPosition(40_000, 8, prev, true, 1)).toBe(40_000); // far off: a skip
-    expect(nextLyricsPosition(9_000, 8, prev, true, 1)).toBeGreaterThan(10_000 - 1); // near: eased, not stepped back
-    expect(nextLyricsPosition(11_000, 1_000, prev, true, 1)).toBe(11_000); // frames stalled
+  it('counts provider samples once, then lands on a confirmed forward skip without racing', () => {
+    let clock = start;
+    for (let time = 16; time <= 160; time += 16) {
+      clock = advanceLyricsClock(clock, report(16, 300), time, time);
+      expect(clock.position).toBe(10_000 + time);
+    }
+    clock = advanceLyricsClock(clock, report(176, 300), 176, 176);
+    expect(clock.jumped).toBe(true);
+    expect(clock.position).toBe(10_476);
   });
 
-  it('skips missed lines on the first frame after a stall or a large clock correction', () => {
-    const prev = { position: 10_000, time: 0, revision: 1 };
-    expect(stepLine(12, 2, true, clockJumped(40_000, 30_000, prev))).toBe(12);
-    expect(stepLine(12, 2, true, clockJumped(40_000, 16, prev))).toBe(12);
-    expect(stepLine(4, 2, true, clockJumped(10_016, 16, prev))).toBe(3);
+  it('projects delayed IPC samples onto the frame and caps playback at the duration', () => {
+    const late = advanceLyricsClock(undefined, report(200), 350, 350);
+    expect(late.position).toBe(10_350);
+    expect(advanceLyricsClock(late, report(200), 366, 390).position).toBe(10_366);
+    expect(advanceLyricsClock(undefined, report(49_900), 50_020, 50_020).position).toBe(60_000);
   });
 
-  it('holds still on pause instead of stepping back a little', () => {
-    const prev = { position: 10_200, time: 0, revision: 1 };
-    expect(nextLyricsPosition(10_000, 8, prev, false, 1)).toBe(10_200);
-    expect(nextLyricsPosition(5_000, 8, prev, false, 1)).toBe(5_000);
+  it('skips missed lines immediately after seeks, stalls and large jumps', () => {
+    for (const [time, sample] of [
+      [8, report(8, -40, true, 2)],
+      [16, report(16, 30_000)],
+      [1000, report(1000)],
+    ] as const) {
+      const clock = advanceLyricsClock(start, sample, time, time);
+      expect(clock.position).toBe(sample.positionMs);
+      expect(stepLine(12, 2, true, clock.jumped)).toBe(12);
+    }
+    expect(stepLine(4, 2, true, advanceLyricsClock(start, report(16), 16, 16).jumped)).toBe(3);
+  });
+
+  it('holds on pause, accepts paused seeks and starts cleanly after a pause', () => {
+    const paused = advanceLyricsClock(start, report(8, -208, false), 8, 8);
+    expect(paused.position).toBe(10_000);
+    expect(advanceLyricsClock(paused, report(20, -50, false, 2), 20, 20).position).toBe(9970);
+    expect(advanceLyricsClock(paused, report(20, -5020, false), 20, 20).position).toBe(5000);
+    expect(advanceLyricsClock(paused, report(90, -90), 90, 90).position).toBe(10_000);
   });
 });

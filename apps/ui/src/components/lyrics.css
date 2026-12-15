@@ -27,8 +27,8 @@
    and stays up; the letters still to come wait on the line. A word that
    can't split moves as one box. The text waits at --unsung; ::after is a
    bright copy a soft-edged mask sweeps across; ::before is its light, drawn
-   once in white layers (a tight core, a halo, a wider glow, a faint bloom
-   below) so only its opacity animates. Held notes swell letter by letter.
+   in white layers (a tight core, a halo, a wider glow, a faint bloom
+   below). Only the current word responds to the music. Held endings swell together.
    Each skin sets --sung and --unsung. */
 .lyrics-scroll p .w { transition: color var(--t-lyric) var(--spring-lyric); }
 .lyrics-scroll p .wg, .lyrics-scroll p.wt .split { white-space: nowrap; }
@@ -44,6 +44,15 @@
 /* boxes whether or not the line is being sung, so starting or ending a line never reflows it */
 .lyrics-scroll p.wt :is(.w:not(.split), .ch) { position: relative; z-index: 0; display: inline-block; transform-origin: 50% 90%; }
 .lyrics-scroll p.wt .split { display: inline-block; }
+/* Carry the wave a little higher on a musical accent. Keep this on the
+   word wrapper, independent of each letter's fill, lift and shared swell. */
+@media (prefers-reduced-motion: no-preference) {
+  .lyrics-scroll p.wt .split:not([data-wrap]) {
+    translate: 0 calc(-0.045em * var(--lyric-energy, 0));
+    transition: color var(--t-lyric) var(--spring-lyric), translate 400ms var(--spring-lyric);
+  }
+}
+.lyrics-scroll p.wt .split[data-wrap] { display: inline; white-space: normal; }
 /* split words are left-to-right scripts: their letter boxes keep that order inside a right-to-left line */
 .lyrics-scroll p.wt .split { direction: ltr; unicode-bidi: isolate; }
 /* the screen-reader copy of a split word stays out of a selection, so copying a line gives each word once */
@@ -82,9 +91,9 @@
   color: transparent;
   text-shadow:
     0 0 0.04em oklch(1 0 0 / 0.95),
-    0 0 0.14em oklch(1 0 0 / 0.7),
-    0 0 0.34em oklch(1 0 0 / 0.45),
-    0 0.06em 0.8em oklch(1 0 0 / 0.22);
+    0 0 0.14em oklch(1 0 0 / calc(0.7 + 0.28 * var(--lyric-energy, 0))),
+    0 0 0.34em oklch(1 0 0 / calc(0.45 + 0.48 * var(--lyric-energy, 0))),
+    0 0.06em 0.8em oklch(1 0 0 / calc(0.22 + 0.35 * var(--lyric-energy, 0)));
   opacity: 0;
 }
 /* backing vocals: a smaller row under the lead, filled the same way */

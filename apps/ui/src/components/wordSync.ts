@@ -1,3 +1,4 @@
+import type { Delivery } from './lyricDelivery';
 import type { Word } from './lyricLines';
 
 /**
@@ -22,6 +23,8 @@ export interface SungUnit {
   body: string;
   space: string;
   letters?: string[];
+  /** An entire unspaced phrase may share one timestamp. */
+  wrap?: boolean;
   /** A right-to-left word (never split): its fill sweeps from the right. */
   rtl?: true;
   /** A word of several letters in a script that can't split: it rises once it has all been sung. */
@@ -57,6 +60,7 @@ export function sungGroups(words: Word[]): SungUnit[][] {
       body,
       space,
       ...(letters.length > 1 && SEPARABLE.test(body) ? { letters } : {}),
+      ...(letters.length > 1 && UNSPACED.test(body) ? { wrap: true } : {}),
       ...(isRtl(body) ? { rtl: true as const } : {}),
       ...(letters.length > 1 && !SEPARABLE.test(body) ? { joined: true as const } : {}),
     });
@@ -78,7 +82,7 @@ export const isRtl = (text: string) => RTL.test(text);
  * Sung consonants are quick and vowels carry the note. Word timing comes a
  * syllable at a time, so inside one the fill gives each consonant at most
  * this long and lets the vowels share the rest: on a held "niiight" the light
- * rests on the "i" while it's held and crosses "ght" as the note releases.
+ * moves from "i" into "ght" and sustains the ending as one shape.
  */
 export const CONSONANT_MS = 70;
 /** In a held word, each run of vowels before the held one is passed in at most this long. */
@@ -93,6 +97,7 @@ const MARK_MS = 30;
 const VOWELS = /^[aeiouyæøœαεηιουωаеёиоуыэюяіїє]$/;
 /** Whether a letter is sung as a vowel. A leading "y" is a consonant. */
 export const isVowel = (letter: string, first: boolean) => {
+  if (/^[йЙ]/u.test(letter.normalize('NFC'))) return false;
   const base = letter.normalize('NFD').charAt(0).toLowerCase();
   return VOWELS.test(base) && !(first && base === 'y');
 };
@@ -101,14 +106,25 @@ const MARK = /^[\p{P}\p{S}]+$/u;
 /** How a letter is sung: punctuation and symbols aren't, so they take none of the word's time. */
 export const soundOf = (letter: string, first: boolean): Sound => (MARK.test(letter) ? 'silent' : isVowel(letter, first) ? 'vowel' : 'consonant');
 
+/** A shared accent, timed independently of the fill's last few letters. */
+interface Sustain { start: number; end: number; amount: number }
+
 /**
  * One letter's part of the fill. The mask runs from `from` (the edge's
  * leading side meets the letter's lit copy) to `to` (its trailing side has
- * left) along `frames`. The voice is on the letter from `reach` to `done`,
- * while the middle of the edge crosses its ink (`own` long): that's when it
- * rises and lights.
+ * left) along `frames`. The middle of the edge crosses its ink from `reach`
+ * to `done`. `own` includes time sustained after the sweep.
  */
-export interface LetterSweep { from: number; to: number; reach: number; done: number; own: number; frames: Keyframe[]; sound: Sound }
+export interface LetterSweep {
+  from: number;
+  to: number;
+  reach: number;
+  done: number;
+  own: number;
+  frames: Keyframe[];
+  sound: Sound;
+  sustain?: Sustain;
+}
 
 /**
  * Offsets as WAAPI requires them, in place: within 0..1 and never going
@@ -133,7 +149,7 @@ const FEATHER_MS = 90;
 /**
  * The fill is one soft edge, `edge` wide, crossing the whole word. Its middle
  * is on the first letter's ink as the word starts and leaves the last
- * letter's as it ends, so the light is where the voice is: the soft edge's
+ * letter's before the release of a sustained ending. The soft edge's
  * leading half comes in just before (and its trailing half leaves just after)
  * the word, over at most APPROACH_MS, rather than taking sung time. Each
  * letter (at `x`, `width` wide, in the word's own coordinates) owns the
@@ -193,6 +209,13 @@ export function letterSweeps(
     sound.slice(0, last - 1).includes('vowel') &&
     !yGlide
   ) sound[last] = 'consonant';
+  // Unvoiced inflections ("loved", "times") keep the stress on the stem.
+  // After t/d or a sibilant the ending can be a separate syllable.
+  if (english && last >= 3 && boxes[last - 1]!.silentE && sound[last - 2] === 'consonant'
+    && sound.slice(0, last - 2).includes('vowel')
+    && (/[^td]ed$/.test(word) || (/es$/.test(word) && !/(?:[sxzcg]|ch|sh)es$/.test(word)))) {
+    sound[last - 1] = 'consonant';
+  }
   const voiced = sound.some((s) => s !== 'silent');
   // A mark inside a word ("don't", "co-op") is passed in a moment rather than
   // none, so the edge glides across it instead of jumping.
@@ -235,8 +258,54 @@ export function letterSweeps(
     const held = runs.at(-1)!;
     held.forEach((i) => (own[i] = (rest * lengths[i]!) / (lengthOf(held) || 1)));
   }
-  const begins = own.map((_, i) => start + own.slice(0, i).reduce((a, b) => a + b, 0));
-  const paceOf = (i: number) => (lengths[i]! > 0 && own[i]! > 0 ? own[i]! / lengths[i]! : duration / span);
+  // "own" describes the sound. For genuinely held words, smoothly gather the
+  // ending into a calm, unhurried sweep instead of parking the edge on one
+  // letter for seconds. Unheld words keep their full duration.
+  const travel = own.slice();
+  let nucleus = sound.lastIndexOf('vowel');
+  while (nucleus > 0 && sound[nucleus - 1] === 'vowel') nucleus--;
+  let tail = nucleus;
+  let sustain: Sustain | undefined;
+  const holding = holdWeight(duration);
+  if (nucleus >= 0 && n > 1) {
+    const lead = own.slice(0, nucleus).reduce((a, b) => a + b, 0);
+    const spanMs = duration - lead;
+    const count = lastSound - nucleus + 1;
+    const limit = 260 + Math.min(200, count * 45);
+    const width = cuts[lastSound + 1]! - cuts[nucleus]!;
+    if (spanMs > 0 && width > 0) {
+      const rawMix = 1 - Math.exp(-Math.max(0, spanMs - limit) / 220);
+      const reveal = spanMs + Math.min(0, limit + 140 * rawMix - spanMs) * holding;
+      // A vowel can own most of the sound without trapping the light on one
+      // glyph. Blend toward even travel just enough to keep the fastest part
+      // of this ending within twice the slowest speed, measured in px/ms.
+      const pace = own.slice(nucleus, lastSound + 1).flatMap((ms, j) => {
+        const width = lengths[nucleus + j]!;
+        return width > 0 ? [ms / width] : [];
+      });
+      const excess = Math.max(0, Math.max(...pace) - 2 * Math.min(...pace));
+      const mix = Math.max(rawMix * holding, excess / (excess + spanMs / width));
+      for (let j = nucleus; j <= lastSound; j++) {
+        const share = lengths[j]! / width;
+        travel[j] = reveal * ((1 - mix) * own[j]! / spanMs + mix * share);
+      }
+    }
+    // All letters in the ending share one peak and one release. Wait for
+    // the last letter to start rising so the shared crest never anticipates it.
+    const attack = start + travel.slice(0, lastSound).reduce((a, b) => a + b, 0);
+    const amount = holding * Math.min(1, Math.max(0, (end - attack - 120) / 160));
+    if (amount > 0) {
+      tail = sound.slice(0, nucleus).includes('vowel') ? Math.max(firstSound, nucleus - 1) : firstSound;
+      sustain = { start: attack, end, amount };
+    }
+  }
+  let finish = start;
+  const begins = travel.map(t => {
+    const at = finish;
+    finish += t;
+    return at;
+  });
+  const paceOf = (i: number) => (lengths[i]! > 0 && travel[i]! > 0 ? travel[i]! / lengths[i]! : duration / span);
   // The voice is heard from the first sung letter to the last: punctuation
   // at either end (an opening quote, a "!") is part of the edge's way in or
   // out, crossed smoothly before or after the word, never in no time at all.
@@ -250,11 +319,11 @@ export function letterSweeps(
   const exit = Math.min(APPROACH_MS, (span + pad - v1) * paceOf(lastHeard));
   const at = (c: number) => {
     if (c <= v0) return start - (v0 + pad > 0 ? (approach * Math.min(v0 - c, v0 + pad)) / (v0 + pad) : 0);
-    if (c >= v1) return end + (span + pad - v1 > 0 ? (exit * Math.min(c - v1, span + pad - v1)) / (span + pad - v1) : 0);
+    if (c >= v1) return finish + (span + pad - v1 > 0 ? (exit * Math.min(c - v1, span + pad - v1)) / (span + pad - v1) : 0);
     let i = 0;
     while (i < n - 1 && c > cuts[i + 1]!) i++;
     const into = Math.min(Math.max(c - cuts[i]!, 0), lengths[i]!);
-    return begins[i]! + (lengths[i]! ? (own[i]! * into) / lengths[i]! : 0);
+    return begins[i]! + (lengths[i]! ? (travel[i]! * into) / lengths[i]! : 0);
   };
   return boxes.map((b, i) => {
     const lo = b.x - x0 - pad;
@@ -285,7 +354,10 @@ export function letterSweeps(
     // The voice leaves the letter where its own stretch ends: a glyph kerned in
     // under the next one ("To") isn't still sung while that one is.
     const left = at(Math.min(inkTo, cuts[i + 1]!));
-    return { from, to, reach, done: left, own: own[i]!, frames, sound: sound[i]! };
+    return {
+      from, to, reach, done: left, own: own[i]!, frames, sound: sound[i]!,
+      ...(sustain && i >= tail ? { sustain } : {}),
+    };
   });
 }
 
@@ -295,25 +367,17 @@ export function letterSweeps(
  * here). Nothing pulls a letter back down once it's been sung.
  */
 export const REST = 'translateY(-0.12em)';
-/**
- * In a held note (see holdWeight), a letter the voice stays on swells, from
- * nothing at SWELL_MIN_OWN_MS to fully at SWELL_FULL_OWN_MS: its bloom peaks this soon after it's reached (or by
- * 60% of its time left, never sooner than SWELL_MIN_PEAK_MS), holds, and
- * settles onto the lifted line once the note ends. A letter with less time
- * on it, like the quick consonants around the held vowel, rises like any
- * other: a swell squeezed into a few hundred ms would read as a jab.
- */
-const SWELL_MIN_OWN_MS = 400;
-const SWELL_FULL_OWN_MS = 600;
-/** How much a letter swells for how long the voice stays on it, 0 to 1, growing with it rather than switching on. */
-const swellOf = ({ own }: LetterSweep) => Math.min(1, Math.max(0, (own - SWELL_MIN_OWN_MS) / (SWELL_FULL_OWN_MS - SWELL_MIN_OWN_MS)));
-const SWELL_MS = 600;
-const SWELL_MIN_PEAK_MS = 280;
-const SETTLE_MS = 350;
+// The swell blooms gently into a shared crest, then breathes down over the hold.
+const SWELL_MS = 520;
+const SWELL_MIN_PEAK_MS = 220;
+const SWELL_MAX_PEAK_MS = 440;
+const SWELL_LIFT = 0.055;
+const SWELL_SCALE = 0.045;
+const SETTLE_MS = 380;
 /** How much of the settle happens before the voice leaves the letter. */
 const SETTLE_LEAD_MS = 200;
 /** A hold this long or longer breathes all the way down from its peak before settling. */
-const BREATHE_MS = 250;
+const BREATHE_MS = 350;
 /**
  * A letter rises over about three times as long as the edge takes to cross
  * it, so several neighbours are always mid-rise together: the word's top edge
@@ -333,7 +397,7 @@ const WHOLE_LIFT_MIN_MS = 200;
 const WHOLE_LIFT_MAX_MS = 600;
 /** A letter's light, once its voice moves on: it fades as the next word's comes up. */
 const AFTERGLOW_MS = 700;
-const GLOW = 0.42;
+const GLOW = 0.36;
 /**
  * A word after a breath (a rest this long, or the start of a line or of the
  * backing vocals) opens a phrase. It lands: its letters rise a little more
@@ -344,21 +408,16 @@ const GLOW = 0.42;
 const BREATH_MS = 220;
 /** A word starting this long before the previous one ends is another voice (backing vocals, after the lead's words): it opens its own phrase. */
 const VOICE_OVERLAP_MS = 100;
-const OPENER_LIFT_PER_WINDOW = 2;
-const OPENER_LIFT_MIN_MS = 220;
-const OPENER_GLOW = 0.62;
+const OPENER_LIFT_PER_WINDOW = 2.4;
+const OPENER_LIFT_MIN_MS = 260;
+const OPENER_GLOW = 0.5;
 const OPENER_EASE_MS = 400;
 /** An opener's glow peaks no later than this before its word ends, and takes at least this long to rise or ease. */
 const OPENER_TAIL_MS = 120;
 const OPENER_RISE_MIN_MS = 60;
-const SWELL_GLOW = 0.82;
-const OPENER_SWELL_GLOW = 0.92;
+const SWELL_GLOW = 0.6;
+const OPENER_SWELL_GLOW = 0.66;
 
-/** Drift past this is a seek: jump straight there. Anything less is eased out. */
-const JUMP_MS = 250;
-/** Small drift is closed by running up to 25% fast or slow, never by a jump. */
-const MAX_NUDGE = 0.25;
-const NUDGE_PER_MS = 1 / 400;
 const RELEASE_MS = 600;
 // Production CSS can turn 810ms into .81s. WAAPI always needs milliseconds.
 export function lyricDurationMs(value: string): number {
@@ -397,51 +456,39 @@ const timed = (from: number, frames: (Keyframe & { at: number })[]): [Keyframe[]
 };
 
 /**
- * A held letter's swell, from when the voice reaches it (`start`) to when it
- * leaves (`done`): it blooms to its peak, breathes down a little while held,
- * and settles onto the lifted line, starting before the voice moves on so
- * two held vowels never swell at once. A shorter hold swells less, and
- * breathes down less the less time there is, so the pose never jumps.
+ * A held ending's swell, from when the wave enters (`entry <= start`) through
+ * its shared crest (`peak`) to when the voice leaves (`done`): it blooms
+ * uniformly (no vertical stretching), breathes down softly while held, and
+ * settles onto the lifted line together. Optional `shift` (distance in em
+ * from the ending's scale anchor) preserves original kerning across adjacent
+ * letters as they scale uniformly together.
  */
-export function swellPoses(start: number, done: number, grow = true, amount = 1) {
+export function swellPoses(start: number, done: number, grow = true, amount = 1, shift = 0, entry = start) {
   const sung = Math.max(done - start, 1);
-  // a shorter hold, or a word only just long enough to count as held, swells less
+  // Shorter holds get a smaller swell.
   const k = Math.min(1, sung / SWELL_MS) * amount;
-  const peak = start + Math.max(1, Math.min(sung - SETTLE_LEAD_MS, Math.max(SWELL_MIN_PEAK_MS, Math.min(SWELL_MS, sung * 0.6))));
-  const easing = Math.max(peak, done - SETTLE_LEAD_MS);
+  const lead = Math.min(SETTLE_LEAD_MS, sung * 0.42);
+  const peak = start + Math.max(1, Math.min(sung - lead, Math.max(SWELL_MIN_PEAK_MS, Math.min(SWELL_MAX_PEAK_MS, sung * 0.48))));
+  const easing = Math.max(peak, done - lead);
   const b = Math.min(1, (easing - peak) / BREATHE_MS);
+  const begin = Math.min(entry, start);
   // Added on top of the letter's ordinary lift (composite: 'add'), so a note
-  // barely held moves exactly like any other letter. Without `grow`, a mark
-  // beside the swelling letter keeps its height but not its size.
-  const pose = (lift: number, size: number) => `translateY(${-lift * k}em) scale(${1 + (grow ? size : 0) * k})`;
+  // barely held moves like any other letter. Uniform scale keeps letterforms
+  // undistorted while `shift` keeps kerning intact across a shared ending.
+  const pose = (lift: number, size: number) => {
+    const move = shift ? `translateY(${-lift * k}em) translateX(${shift * size * k}em)` : `translateY(${-lift * k}em)`;
+    return `${move} scale(${1 + (grow ? size : 0) * k})`;
+  };
   const frames: (Keyframe & { at: number })[] = [
-    { at: start, transform: pose(0, 0), easing: SPRING },
-    { at: peak, transform: pose(0.08, 0.12), easing: SWAY },
-    ...(easing > peak ? [{ at: easing, transform: pose(0.08 - 0.03 * b, 0.12 - 0.04 * b), easing: SPRING }] : []),
-    { at: done + SETTLE_MS - SETTLE_LEAD_MS, transform: pose(0, 0) },
+    { at: begin, transform: pose(0, 0), easing: SPRING },
+    { at: peak, transform: pose(SWELL_LIFT, SWELL_SCALE), easing: SWAY },
+    ...(easing > peak
+      ? [{ at: easing, transform: pose(SWELL_LIFT - 0.02 * b, SWELL_SCALE - 0.015 * b), easing: SPRING }]
+      : []),
+    { at: done + SETTLE_MS - lead, transform: pose(0, 0) },
   ];
   if (easing <= peak) frames[1]!.easing = SPRING;
-  return { frames, peak };
-}
-
-/**
- * Each letter's swell timing: a run of vowels ("ou", "ai") is one sustained
- * sound, so its letters settle together when the run ends, but each begins
- * when the fill reaches it, never before. The sounds are the ones the fill
- * was timed by, so a leading "y" or a silent final "e" never joins a run.
- */
-export function vowelRuns(sweeps: LetterSweep[]): LetterSweep[] {
-  const vowel = sweeps.map((x) => x.sound === 'vowel');
-  return sweeps.map((x, j) => {
-    if (!vowel[j]) return x;
-    let a = j;
-    let z = j;
-    while (a > 0 && vowel[a - 1]) a--;
-    while (z < sweeps.length - 1 && vowel[z + 1]) z++;
-    if (a === z) return x;
-    const done = sweeps[z]!.done;
-    return { ...x, done, own: done - x.reach };
-  });
+  return { frames, peak, begin };
 }
 
 /**
@@ -483,7 +530,7 @@ const layoutOf = (el: HTMLElement) =>
  * the frame loop only corrects drift, pauses and seeks. Nothing overshoots,
  * and nothing comes back down: each letter floats up as the fill reaches it
  * and stays up, while the letters still to come wait on the line. A soft
- * light follows the voice, and held notes swell letter by letter.
+ * light follows the voice. Held endings breathe together.
  */
 export class SungLine {
   private tracks: Track[] = [];
@@ -491,8 +538,10 @@ export class SungLine {
   private glowing: HTMLElement[] = [];
   private filling: HTMLElement[] = [];
   private readonly base: number;
+  private startTime: number | undefined;
   private readonly id = String(++serial);
   private out: Animation[] = [];
+  private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   /** Where its letters were drawn when it was timed (see moved()). */
   private readonly layout: string;
   /** Easing home after the line ended: a seek cuts it (release(false)). */
@@ -503,7 +552,14 @@ export class SungLine {
    * one: the line's first word then opens a phrase only if there was a breath
    * between them. Without it (the first line, after a seek) it always does.
    */
-  constructor(private readonly el: HTMLElement, words: Word[], private readonly reduced: boolean, after?: number, english: boolean | null = looksEnglish(words)) {
+  constructor(
+    private readonly el: HTMLElement,
+    words: Word[],
+    private readonly reduced: boolean,
+    after?: number,
+    english: boolean | null = looksEnglish(words),
+    delivery?: ReadonlyMap<Word, Delivery>,
+  ) {
     this.base = words[0]?.start ?? 0;
     // a line sung again (a seek back) drops whatever its last release left running
     // (only its own: the line's CSS transitions, like the Now Playing scale
@@ -517,20 +573,30 @@ export class SungLine {
     const bleedEm = parseFloat(style.getPropertyValue('--lyric-bleed')) || BLEED_EM;
     const units = el.querySelectorAll<HTMLElement>('[data-w]');
     this.layout = layoutOf(el);
-    words.forEach((w, i) => {
-      const unit = units[i];
-      if (!unit) return;
-      // backing vocals follow the lead's words in the list, overlapping them in time
-      const prev = words[i - 1];
-      const opens = opensPhrase(w, prev ? prev.end : after);
+    // Read layout for the whole line before installing the first animation.
+    // Interleaving animate() with offsetWidth forced a style flush per word.
+    const measured = Array.from(units, unit => {
       const letters = [...unit.querySelectorAll<HTMLElement>('[data-c]')];
       const targets = letters.length ? letters : [unit];
       const em = parseFloat(getComputedStyle(unit).fontSize) || 0;
-      const sweeps = letterSweeps(w.start, w.end, this.boxes(targets), edgeEm * em, { rtl: unit.hasAttribute('data-rtl'), bleed: bleedEm * em, english: english ?? silentEWord(w.text), word: w.text.trim().toLowerCase().replace(/[^\p{L}]/gu, '') });
+      return { unit, targets, em, boxes: this.boxes(targets, unit.hasAttribute('data-wrap')) };
+    });
+    words.forEach((w, i) => {
+      const measurement = measured[i];
+      if (!measurement) return;
+      const { unit, targets, em, boxes } = measurement;
+      // backing vocals follow the lead's words in the list, overlapping them in time
+      const prev = words[i - 1];
+      const opens = opensPhrase(w, prev ? prev.sourceEnd ?? prev.end : after);
+      const sweeps = letterSweeps(w.start, w.end, boxes, edgeEm * em, {
+        rtl: unit.hasAttribute('data-rtl'), bleed: bleedEm * em,
+        english: english ?? silentEWord(w.text),
+        word: w.text.trim().toLowerCase().replace(/[^\p{L}]/gu, ''),
+      });
       // Punctuation isn't sung: it rises with the letter it hangs on (the one
       // before it, or after an opening quote), so a "!" is never left behind
       // while its word is up, and lights as the edge reaches it.
-      const sounded = targets.map((t) => t.dataset.c === undefined || soundOf(t.dataset.t ?? '', false) !== 'silent');
+      const sounded = targets.map(t => soundOf(t.dataset.t ?? '', false) !== 'silent');
       const anchor = (j: number) => {
         for (let k = j; k >= 0; k--) if (sounded[k]) return k;
         for (let k = j; k < targets.length; k++) if (sounded[k]) return k;
@@ -544,22 +610,49 @@ export class SungLine {
       // the fill is one edge along the word, punctuation included
       this.fill(targets, w, sweeps);
       if (this.reduced) return;
-      const held = holdWeight(w.end - w.start);
       const joined = unit.hasAttribute('data-joined');
-      // A run of vowels ("ou", "ee") is one sustained sound: it swells once,
-      // together, rather than letter by letter.
-      const swelling = vowelRuns(sweeps);
+      const rhythm = delivery?.get(w) ?? { speed: 0, accent: 0 };
+      const x0 = boxes[0]?.x ?? 0;
+      const sustainStartIdx = sweeps.findIndex((s) => s.sustain);
+      let xAnchor: number | undefined;
+      if (sustainStartIdx >= 0 && targets.length > 1 && em > 0) {
+        const firstSoundIdx = sounded.findIndex(Boolean);
+        let lastSoundIdx = targets.length - 1;
+        while (lastSoundIdx > 0 && !sounded[lastSoundIdx]) lastSoundIdx--;
+        const firstBox = boxes[sustainStartIdx]!;
+        const lastBox = boxes[Math.max(sustainStartIdx, lastSoundIdx)]!;
+        // Whole-word sustain blooms gently from its centre; a held suffix
+        // anchors at its leading edge so prefix kerning stays locked.
+        xAnchor = sustainStartIdx <= firstSoundIdx
+          ? (firstBox.x + lastBox.x + lastBox.width) / 2 - x0
+          : firstBox.x - x0;
+      }
       targets.forEach((t, j) => {
         this.moving.push(t);
         this.glowing.push(t);
-        const sweep = timing[j]!;
-        // punctuation rises with its letter but never swells: two boxes growing toward each other close the gap between them
-        // how much it swells is down to how long the voice is on this letter; its run sets when it settles
-        if (held > 0 && !joined && sounded[j] && swellOf(sweeps[j]!) > 0) this.swell(t, w, sweeps[j]!, swelling[j]!, opens, held * swellOf(sweeps[j]!), targets.length === 1);
-        else {
-          const a = anchor(j);
-          const anchorSwells = !sounded[j] && a !== j && held > 0 && !joined && swellOf(sweeps[a]!) > 0;
-          this.rise(t, w, sweep, opens, targets.length === 1, joined, sweeps[j]!, anchorSwells ? swelling[a] : undefined, held * swellOf(sweeps[a]!));
+        const motion = timing[j]!;
+        this.rise(t, w, motion, opens, targets.length === 1, joined, sweeps[j]!, rhythm);
+        if (joined) return;
+        const sustain = motion.sustain;
+        if (sustain) {
+          let shift = 0;
+          if (xAnchor !== undefined && em > 0) {
+            const b = boxes[j]!;
+            const edge = sounded[j]
+              ? b.x - x0 + b.width / 2
+              : b.x - x0 >= xAnchor
+                ? b.x - x0
+                : b.x - x0 + b.width;
+            shift = (edge - xAnchor) / em;
+          }
+          this.swell(t, sustain, opens, sounded[j]!, motion.reach, shift);
+        } else if (targets.length === 1 && sounded[j] && /\p{L}/u.test(w.text) && holdWeight(w.end - w.start) > 0) {
+          this.swell(t, { start: w.start, end: w.end, amount: holdWeight(w.end - w.start) }, opens, true, w.start, 0);
+        } else {
+          // A stressed non-held word gets a whisper-soft buoyant crest so the
+          // phrase breathes with the vocal rhythm without stretching or snapping.
+          const pulse = Math.max(0, (rhythm.accent - 0.15) / 0.85);
+          if (pulse > 0) this.accentFloat(t, motion.reach, w.end, pulse);
         }
       });
     });
@@ -571,16 +664,24 @@ export class SungLine {
   }
 
   /** Each letter's box along the word, read once as the line starts (transforms don't move it). */
-  private boxes(targets: HTMLElement[]) {
+  private boxes(targets: HTMLElement[], wrap: boolean) {
     // the first letter sung, past any opening quote: a "Y" there is a consonant
     const first = targets.findIndex((t) => soundOf(t.dataset.t ?? '', false) !== 'silent');
-    return targets.map((t, i) => ({
-      x: t.offsetLeft,
-      width: t.offsetWidth,
-      ...(t.dataset.c !== undefined
-        ? { sound: soundOf(t.dataset.t ?? '', i === first), silentE: (t.dataset.t ?? '').toLowerCase() === 'e', y: (t.dataset.t ?? '').toLowerCase() === 'y' }
-        : {}),
-    }));
+    // An unspaced phrase can wrap. Lay its advances end to end for timing
+    // so a new visual row never restarts the sweep.
+    let advance = 0;
+    return targets.map((t, i) => {
+      const width = t.offsetWidth;
+      const x = wrap ? advance : t.offsetLeft;
+      advance += width;
+      const ch = t.dataset.t ?? '';
+      return {
+        x, width,
+        ...(t.dataset.c !== undefined
+          ? { sound: soundOf(ch, i === first), silentE: ch.toLowerCase() === 'e', y: ch.toLowerCase() === 'y' }
+          : {}),
+      };
+    });
   }
 
   private add(target: HTMLElement, keyframes: Keyframe[], start: number, duration: number, extra: KeyframeAnimationOptions = {}) {
@@ -615,9 +716,8 @@ export class SungLine {
     opens: boolean,
     whole: boolean,
     joined: boolean,
-    light: LetterSweep = motion,
-    swelling?: LetterSweep,
-    amount = 1,
+    light: LetterSweep,
+    rhythm: Delivery,
   ) {
     const { done } = motion;
     let { reach } = motion;
@@ -626,16 +726,17 @@ export class SungLine {
       : opens
         ? [OPENER_LIFT_PER_WINDOW, OPENER_LIFT_MIN_MS, LIFT_MAX_MS]
         : [LIFT_PER_WINDOW, LIFT_MIN_MS, LIFT_MAX_MS];
-    const lift = joined ? LIFT_MIN_MS : Math.min(max, Math.max(min, (done - reach) * per));
+    const normal = joined ? LIFT_MIN_MS : Math.min(max, Math.max(min, (done - reach) * per));
+    const { speed, accent } = rhythm;
+    // Keep several neighbouring letters mid-rise together even in brisk passages.
+    const floor = whole ? 180 : 240;
+    const lift = Math.max(floor, normal * (1 - 0.22 * speed));
     this.add(t, [{ transform: 'none' }, { transform: REST }], joined ? done : reach, lift, { easing: SPRING });
-    if (swelling) {
-      // a mark beside a swelling letter rides its height (not its size), so it never hangs below it
-      const [frames, span] = timed(swelling.reach, swellPoses(swelling.reach, swelling.done, false, amount).frames);
-      this.add(t, frames, swelling.reach, span, { composite: 'add' });
-    }
+    const afterglow = AFTERGLOW_MS - speed * 240;
+    const glowLevel = GLOW + 0.1 * accent * (1 - (motion.sustain?.amount ?? 0));
     // (punctuation moves with its letter but lights when the edge reaches it)
     reach = light.reach;
-    const lit = Math.max(light.done, reach);
+    const lit = Math.max(light.done, reach + 30);
     // Its light comes up while the voice is on it, stays while the word is
     // sung, and fades as the next word's comes up. An opener's comes up
     // brighter and eases back to the usual glow by the end of the word, so it
@@ -650,78 +751,82 @@ export class SungLine {
       const settled = Math.max(eased, lit, w.end);
       glow = [
         { at: reach, opacity: 0, easing: SWAY },
-        { at: peak, opacity: OPENER_GLOW, easing: SPRING },
-        { at: eased, opacity: GLOW },
-        { at: settled, opacity: GLOW, easing: SPRING },
-        { at: settled + AFTERGLOW_MS, opacity: 0 },
+        { at: peak, opacity: OPENER_GLOW + 0.05 * accent, easing: SPRING },
+        { at: eased, opacity: glowLevel },
+        { at: settled, opacity: glowLevel, easing: SPRING },
+        { at: settled + afterglow, opacity: 0 },
       ];
     } else {
       const settled = Math.max(lit, w.end);
       glow = [
         { at: reach, opacity: 0, easing: SWAY },
-        { at: lit, opacity: GLOW },
-        { at: settled, opacity: GLOW, easing: SPRING },
-        { at: settled + AFTERGLOW_MS, opacity: 0 },
+        { at: lit, opacity: glowLevel },
+        { at: settled, opacity: glowLevel, easing: SPRING },
+        { at: settled + afterglow, opacity: 0 },
       ];
     }
     const [frames, span] = timed(reach, glow);
     this.add(t, frames, reach, span, { pseudoElement: '::before' });
   }
 
-  /**
-   * A held letter swells while the voice is on it: it blooms, peaks, holds,
-   * and settles onto the lifted line as the voice moves on to the next letter,
-   * its light easing back to the word's glow.
-   */
-  private swell(ch: HTMLElement, w: Word, own: LetterSweep, run: LetterSweep, opens: boolean, amount: number, whole: boolean) {
-    // the ordinary lift and light, timed by the letter itself as any letter's
-    // are, so a barely held note moves exactly like an unheld one...
-    this.rise(ch, w, own, opens, whole, false);
-    // ...and the swell on top, over its vowel run, as much as the note is held
-    const { reach: start, done } = run;
-    const { frames: poses, peak } = swellPoses(start, done, true, amount);
-    const [lift, span] = timed(start, poses);
-    this.add(ch, lift, start, span, { composite: 'add' });
-    // The light blooms out with the swell and breathes back down to the
-    // word's glow by the time the voice leaves the letter, so a held note
-    // never outshines the word after it.
-    const bloom = ((opens ? OPENER_SWELL_GLOW : SWELL_GLOW) - GLOW) * amount;
-    // (brightness only: nothing about it to snap if the line hands off mid-swell)
-    const [light, glow] = timed(start, [
-      { at: start, opacity: 0, easing: SPRING },
-      { at: peak, opacity: bloom, easing: SWAY },
-      { at: Math.max(done, peak + 1), opacity: 0 },
+  /** Subtle vertical buoyancy on a stressed, non-held word. */
+  private accentFloat(ch: HTMLElement, reach: number, wordEnd: number, amount: number) {
+    const lift = 0.025 * amount;
+    const crest = Math.min(wordEnd + 40, reach + Math.max(90, (wordEnd - reach) * 0.5));
+    const endAt = Math.max(crest + 120, wordEnd + 180);
+    const [frames, span] = timed(reach, [
+      { at: reach, transform: 'translateY(0em)', easing: SWAY },
+      { at: crest, transform: `translateY(${-lift}em)`, easing: SPRING },
+      { at: endAt, transform: 'translateY(0em)' },
     ]);
-    this.add(ch, light, start, glow, { pseudoElement: '::before', composite: 'add' });
+    this.add(ch, frames, reach, span, { composite: 'add' });
   }
 
-  /** Keeps every animation on the playhead. Cheap when nothing drifted. */
-  /** `seeked`: the playhead was moved, so everything goes straight there rather than catching up. */
+  /** One shared emphasis from the stressed sound through the end of the
+   * word. Each letter enters smoothly as the wave reaches it and converges
+   * onto one shared crest and release. Punctuation rides the baseline and
+   * kerning shift without scaling. */
+  private swell(ch: HTMLElement, { start, end, amount }: Sustain, opens: boolean, grow: boolean, reach: number, shift: number) {
+    // Roll smoothly out of the letter's lift into the shared crest (never before
+    // `reach` and never after `start`), avoiding a lockstep double-bump.
+    const gap = Math.max(0, start - reach);
+    const entry = start - 220 * (1 - Math.exp(-gap / 240));
+    const { frames: poses, peak, begin } = swellPoses(start, end, grow, amount, shift, entry);
+    const [lift, span] = timed(begin, poses);
+    this.add(ch, lift, begin, span, { composite: 'add' });
+    // The light blooms softly with the swell and breathes back down to the
+    // word's glow by the time the voice leaves, so a held note never outshines
+    // the word after it.
+    const bloom = ((opens ? OPENER_SWELL_GLOW : SWELL_GLOW) - GLOW) * amount;
+    // (brightness only: nothing about it to snap if the line hands off mid-swell)
+    const [light, glow] = timed(begin, [
+      { at: begin, opacity: 0, easing: SWAY },
+      { at: peak, opacity: bloom, easing: SWAY },
+      { at: Math.max(end, peak + 1), opacity: 0 },
+    ]);
+    this.add(ch, light, begin, glow, { pseudoElement: '::before', composite: 'add' });
+  }
+
+  /** All letters share one timeline origin. The lyrics clock already filters
+   * provider jitter, so a second speed correction here would trail the voice. */
   sync(position: number, playing: boolean, seeked = false) {
     const t = position - this.base;
-    // This frame's time: placing an animation by its start time takes effect
-    // now, where play() would wait a frame or two and start behind.
-    const frame = Number(document.timeline.currentTime ?? 0);
-    for (const { anim, end } of this.tracks) {
-      const now = Number(anim.currentTime ?? 0);
-      if (!playing) {
+    if (!playing) {
+      this.startTime = undefined;
+      for (const { anim } of this.tracks) {
         if (anim.playState !== 'paused') anim.pause();
-        if (Math.abs(now - t) > 1) anim.currentTime = t;
-        continue;
+        if (anim.currentTime !== t) anim.currentTime = t;
       }
-      // finished and still behind us: leave it resting on its last frame
-      if (!seeked && anim.playState === 'finished' && t >= end) continue;
-      const drift = t - now;
-      // a finished animation stays finished whatever its rate: place it again
-      if (seeked || Math.abs(drift) > JUMP_MS || anim.playState === 'paused' || anim.playState === 'finished') {
-        anim.playbackRate = 1;
-        anim.startTime = frame - t;
-      } else {
-        // the lyrics clock eases toward the reported position; follow it by
-        // speed, so the sweep never hops
-        const rate = 1 + Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, drift * NUDGE_PER_MS));
-        if (Math.abs(anim.playbackRate - rate) > 0.02) anim.updatePlaybackRate(rate);
-      }
+      return;
+    }
+    const start = Number(document.timeline.currentTime ?? 0) - t;
+    // The compositor advances all tracks for free at 1x. Only adjust their
+    // shared origin when a real correction has accumulated, or on seek/resume.
+    if (!seeked && this.startTime !== undefined && Math.abs(start - this.startTime) < 1) return;
+    this.startTime = start;
+    for (const { anim, end } of this.tracks) {
+      if (!seeked && t >= end && anim.playState === 'finished') continue;
+      anim.startTime = start;
     }
   }
 
@@ -729,12 +834,17 @@ export class SungLine {
   release(animate: boolean) {
     const { el } = this;
     if (!animate) {
+      if (this.releaseTimer !== undefined) {
+        clearTimeout(this.releaseTimer);
+        this.releaseTimer = undefined;
+      }
       for (const { anim } of this.tracks) anim.cancel();
       for (const a of this.out) a.cancel();
       this.releasing = false;
       if (el.dataset.sing === this.id) el.classList.remove('sing', 'leaving');
       return;
     }
+    if (this.releasing) return;
     this.releasing = true;
     const from = this.moving.map((u) => getComputedStyle(u).transform);
     const glow = this.glowing.map((u) => getComputedStyle(u, '::before').opacity);
@@ -755,8 +865,6 @@ export class SungLine {
       const group = x.pseudo ? 'glow' : 'move';
       if (blocked[group].has(x.target)) x.anim.cancel();
       else {
-        // no more drift correction: it finishes at the song's own pace
-        if (x.anim.playState === 'running') x.anim.updatePlaybackRate(1);
         keep[group].add(x.target);
       }
     }
@@ -777,7 +885,8 @@ export class SungLine {
     const fade = lyricDurationMs(getComputedStyle(el).getPropertyValue('--t-lyric'));
     el.classList.add('leaving');
     this.filling.forEach((u) => out.push(u.animate([{ opacity: 1 }, { opacity: 0 }], { ...opts, duration: fade, pseudoElement: '::after' })));
-    setTimeout(() => {
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = undefined;
       if (!this.releasing || el.dataset.sing !== this.id) return; // cut, or sung again since: the new SungLine owns it
       this.releasing = false;
       for (const { anim } of this.tracks) anim.cancel();

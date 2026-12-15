@@ -115,6 +115,17 @@ describe("apple adapter page events", () => {
     events = m.events;
   });
 
+  it("accepts only current, bounded spectrum frames and never changes playback for them", () => {
+    Object.assign(adapter, { current: mirrored("q1", "s1"), generation: 7 });
+    const frame = { nowPlayingId: "s1", playbackAttempt: 0, bands: Array(48).fill(-35), peak: 0.5 };
+    for (const invalid of [{ nowPlayingId: "s2" }, { playbackAttempt: 1 }, { bands: [] },
+      { bands: Array(48) }, { bands: Array(48).fill(-101) }, { peak: NaN }]) {
+      sess.emit("spectrum", { ...frame, ...invalid });
+    }
+    sess.emit("spectrum", frame);
+    expect(events).toEqual([{ kind: "fft", atMs: expect.any(Number), generationId: 7, bands: frame.bands, peak: 0.5 }]);
+  });
+
   it("offers sign-out for a saved session before the provider view opens", async () => {
     Object.assign(adapter, { installed: false });
     sess.alive = false;
@@ -732,7 +743,7 @@ describe("apple adapter EQ and audio graph", () => {
     await adapter.setEq(bands);
     expect(sess.evals.at(-1)).toBe(`window.__cadenceCtl.setEq(${JSON.stringify(bands)})`);
     const script = (adapter as any).injectScript() as string;
-    expect(script.startsWith(`window.__cadenceAudioConfig = ${JSON.stringify({ contextRate: null, eqBands: bands })};`)).toBe(true);
+    expect(script.startsWith(`window.__cadenceAudioConfig = ${JSON.stringify({ contextRate: null, eqBands: bands, lyricAudio: true })};`)).toBe(true);
   });
 
   it("holds EQ for the next install when the page is not loaded", async () => {

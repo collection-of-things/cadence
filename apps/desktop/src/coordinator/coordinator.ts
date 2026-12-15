@@ -893,6 +893,9 @@ export class Coordinator {
     if (this.lease === null || e.generationId !== this.lease.generationId) return;
     if (route !== this.lease.route) return;
     switch (e.kind) {
+      case "fft":
+        this.emit(e);
+        return;
       case "started": {
         // Engine self-promotion: a started whose queueId is not the item we
         // told the engine to play means the engine advanced into its own

@@ -33,6 +33,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   };
 }
 
+let spectrumListeners = 0;
 const api: CadenceApi = {
   sendCommand: (cmd: PlaybackCommand) => invoke(C.command, cmd),
   getSnapshot: () => invoke(C.snapshot),
@@ -78,6 +79,17 @@ const api: CadenceApi = {
   },
 
   lyrics: {
+    onSpectrum: (cb) => {
+      const remove = subscribe(C.lyricsSpectrum, cb);
+      if (++spectrumListeners === 1) ipcRenderer.send(C.lyricsListening, true);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        remove();
+        if (--spectrumListeners === 0) ipcRenderer.send(C.lyricsListening, false);
+      };
+    },
     find: (request: LyricsRequest) => invoke(C.lyricsFind, request),
   },
 

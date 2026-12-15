@@ -83,6 +83,7 @@ const SIGNED_OUT = "Apple Music is signed out — sign in to use it.";
 
 /** Event names the injected controller is allowed to push through the bridge. */
 const PAGE_EVENT_NAMES = new Set([
+  "spectrum",
   "playerState",
   "viewGone",
   "error",
@@ -110,6 +111,7 @@ export function parseContextRate(raw: string | undefined): number | null {
 export interface AppleMusicKitOptions {
   /** Web Audio context rate for the page's EQ graph; null = browser default. */
   readonly contextRate?: number | null;
+  readonly lyricAudio?: boolean;
 }
 
 type EqBand = { freqHz: number; gainDb: number };
@@ -157,6 +159,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   readonly route = "apple-musickit" as const;
   private readonly session: ProviderSession;
   private readonly contextRate: number | null;
+  private readonly lyricAudio: boolean;
+  private lastSpectrumAt = 0;
   /** Last EQ sent; every (re)install carries it into the page. */
   private eqBands: EqBand[] = [];
   /** What the page last reported about its Web Audio graph. */
@@ -181,6 +185,7 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   constructor(opts: AppleMusicKitOptions = {}) {
     super();
     this.contextRate = opts.contextRate ?? null;
+    this.lyricAudio = opts.lyricAudio ?? true;
     this.session = new ProviderSession({
       partition: "persist:provider-apple",
       url: "https://music.apple.com/us/browse",
@@ -245,7 +250,7 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   }
 
   private injectScript(): string {
-    return musickitInjectScript({ contextRate: this.contextRate, eqBands: this.eqBands });
+    return musickitInjectScript({ contextRate: this.contextRate, eqBands: this.eqBands, lyricAudio: this.lyricAudio });
   }
 
   /** Run a controller call inside the page. Navigations wipe injected state;
@@ -885,6 +890,20 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
       const code = typeof data === "object" && data !== null ? (data as { code?: unknown }).code : undefined;
       if (code === "drm-license") return this.error(DRM_LICENSE_REFUSED, false, "drm-license");
       return this.error(msg, true);
+    }
+    if (name === "spectrum") {
+      const atMs = Date.now();
+      if (!this.lyricAudio || !this.current || this.activePlaybackAttempt === null || this.signOutInFlight ||
+          atMs - this.lastSpectrumAt < 30 || !data || typeof data !== "object") return;
+      const { playbackAttempt, nowPlayingId, bands, peak } = data as Record<string, unknown>;
+      if (playbackAttempt !== this.activePlaybackAttempt || typeof nowPlayingId !== "string" ||
+          (!this.current.station && nowPlayingId !== this.current.providerId) ||
+          typeof peak !== "number" || !Number.isFinite(peak) || peak < 0 ||
+          !Array.isArray(bands) || bands.length !== 48) return;
+      for (const db of bands) if (!Number.isFinite(db) || db < -100 || db > 0) return;
+      this.lastSpectrumAt = atMs;
+      this.emit({ kind: "fft", generationId, atMs, bands, peak });
+      return;
     }
     if (name !== "playerState") return;
     if (typeof data !== "object" || data === null) return;
