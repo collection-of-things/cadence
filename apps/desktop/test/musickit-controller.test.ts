@@ -197,6 +197,8 @@ async function harness(options: {
 
 const song = { type: "song", id: "s1" } as const;
 
+const ceiling = Math.pow(10, -1.5 / 20);
+
 describe("real injected MusicKit controller", () => {
   it("throttles idle ticks but reports a terminal state on the first tick", async () => {
     const { mk, events, lastState, tick } = await harness();
@@ -223,7 +225,7 @@ describe("real injected MusicKit controller", () => {
     await ctl.seek(5000);
     expect(volumeAtSeek).toBeLessThan(0.01);
     await new Promise(resolve => setTimeout(resolve, 250));
-    expect(mk.volume).toBeCloseTo(Math.pow(10, -2 / 20));
+    expect(mk.volume).toBeCloseTo(ceiling);
   });
 
   it("restores volume after a failed seek and preserves volume changes during it", async () => {
@@ -232,7 +234,7 @@ describe("real injected MusicKit controller", () => {
     mk.seekToTime = async () => { ctl.setVolume(0.4); throw new Error("seek failed"); };
     await expect(ctl.seek(5000)).rejects.toThrow("seek failed");
     await new Promise(resolve => setTimeout(resolve, 250));
-    expect(mk.volume).toBeCloseTo(0.4 * Math.pow(10, -2 / 20));
+    expect(mk.volume).toBeCloseTo(0.4);
   });
 
   it("stays muted across repeated seeks and resumes after the last one", async () => {
@@ -249,7 +251,7 @@ describe("real injected MusicKit controller", () => {
     await new Promise(resolve => setTimeout(resolve, 75));
     expect(mk.volume).toBeLessThan(0.01);
     await new Promise(resolve => setTimeout(resolve, 100));
-    expect(mk.volume).toBeCloseTo(Math.pow(10, -2 / 20));
+    expect(mk.volume).toBeCloseTo(ceiling);
   });
 
   it("requests high bitrate before loading and resuming songs", async () => {
@@ -272,17 +274,20 @@ describe("real injected MusicKit controller", () => {
     expect(configurations[0]?.bitrate).toBe(256);
   });
 
-  it("keeps a constant output margin and linear volume without dynamic gain", async () => {
+  it("plays the requested gain exactly and holds only gains above -1.5 dB", async () => {
     const { ctl, mk } = await harness();
-    ctl.setVolume(1);
-    const full = mk.volume;
-    expect(full).toBeCloseTo(0.7943282347, 9);
     ctl.setVolume(.5);
-    expect(mk.volume).toBe(full * .5);
+    expect(mk.volume).toBe(.5);
+    ctl.setVolume(.84);
+    expect(mk.volume).toBe(.84);
     ctl.setVolume(0);
     expect(mk.volume).toBe(0);
+    ctl.setVolume(.95);
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
+    ctl.setVolume(1);
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
     ctl.setVolume(1.5);
-    expect(mk.volume).toBe(full);
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
   });
 
   it("retains requested volume if MusicKit resets its level while loading", async () => {
@@ -317,7 +322,7 @@ describe("real injected MusicKit controller", () => {
   it("uses a safe default for an invalid SDK volume while preserving mute", async () => {
     const invalid = await harness({ initialVolume: Number.NaN });
     await invalid.ctl.play(song, 0);
-    expect(invalid.mk.volume).toBeCloseTo(0.7943282347, 9);
+    expect(invalid.mk.volume).toBeCloseTo(ceiling, 9);
     const muted = await harness({ initialVolume: 0 });
     await muted.ctl.play(song, 0);
     expect(muted.mk.volume).toBe(0);
@@ -325,7 +330,7 @@ describe("real injected MusicKit controller", () => {
 
   it("applies volume at install and restores it on state changes and status ticks", async () => {
     const initial = await harness({ initialVolume: .5 });
-    expect(initial.mk.volume).toBeCloseTo(0.5 * Math.pow(10, -2 / 20), 9);
+    expect(initial.mk.volume).toBe(.5);
     for (const volume of [0, .5, 1]) {
       const { ctl, mk, listeners, tick } = await harness();
       ctl.setVolume(volume);
@@ -515,7 +520,6 @@ describe("real injected MusicKit controller", () => {
 
 const EQ_FREQS = [60, 150, 400, 1000, 2400, 6000, 12000, 15000];
 const flat = EQ_FREQS.map(freqHz => ({ freqHz, gainDb: 0 }));
-const margin = 0.7943282347;
 
 describe("Apple Music Web Audio graph", () => {
   it("taps the playing graph without adding another audible route or sending samples", async () => {
@@ -562,8 +566,8 @@ describe("Apple Music Web Audio graph", () => {
     expect(paths).toHaveLength(1);
     expect(paths[0]!.every(n => n.kind === "gain" || n.kind === "source" || n.kind === "destination")).toBe(true);
     expect(gainOf(paths[0]!)).toBe(1);
-    // The margin stays on the element's volume, as before the graph.
-    expect(mk.volume).toBeCloseTo(margin, 9);
+    // Volume stays on the element, as before the graph.
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
     expect(lastState()).toMatchObject({ audioGraph: "attached", contextSampleRateHz: 96000, eqFilters: 0 });
   });
 
@@ -588,17 +592,17 @@ describe("Apple Music Web Audio graph", () => {
     const trimDb = 20 * Math.log10(gainOf(paths[0]!));
     expect(trimDb).toBeLessThan(-5.9);
     expect(trimDb).toBeGreaterThan(-6.05);
-    expect(mk.volume).toBeCloseTo(margin, 9);
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
   });
 
-  it("keeps volume linear and the 2 dB margin with the graph attached", async () => {
+  it("holds full volume at the -1.5 dB ceiling with the graph attached", async () => {
     const { ctl, mk, webAudio } = await harness({ audio: { config: { contextRate: 48000 } } });
     await ctl.play(song, 0);
     ctl.setVolume(1);
     const full = mk.volume;
-    expect(full).toBeCloseTo(margin, 9);
+    expect(full).toBeCloseTo(ceiling, 9);
     ctl.setVolume(.5);
-    expect(mk.volume).toBe(full * .5);
+    expect(mk.volume).toBe(.5);
     ctl.setVolume(0);
     expect(mk.volume).toBe(0);
     const ctx = webAudio.contexts[0]!;
@@ -658,7 +662,7 @@ describe("Apple Music Web Audio graph", () => {
     });
     await ctl.play(song, 0);
     expect(calls).toContainEqual({ play: true });
-    expect(mk.volume).toBeCloseTo(margin, 9);
+    expect(mk.volume).toBeCloseTo(ceiling, 9);
     expect(webAudio.contexts).toHaveLength(0);
     expect(lastState().audioGraph).toBe("failed");
     expect(events.filter(e => e.name === "error").map(e => e.data.message)).toEqual([

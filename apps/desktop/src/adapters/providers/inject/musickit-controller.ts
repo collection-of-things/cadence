@@ -87,11 +87,16 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   }
   requestHighQuality();
 
-  // A hot Apple Music track measured +1.1 dBTP after decoding. Two dB of
-  // fixed headroom preserves its waveform and leaves room for inter-sample peaks.
-  const outputHeadroom = Math.pow(10, -2 / 20);
+  // The requested gain is played exactly as asked, so Apple Music matches the
+  // source, local files and other players at the same setting. Only a gain
+  // above -1.5 dB is held there: loud masters decode past full scale (+1.1
+  // dBTP recorded on one track; 2hollis "Hurt" measured +0.61 dBFS at 96 kHz),
+  // and Chromium or the DAC would clip those samples. Below about 94% on the
+  // slider nothing is held.
+  const outputCeiling = Math.pow(10, -1.5 / 20);
+  const outputGain = x => Math.max(0, Math.min(outputCeiling, x));
   const initialVolume = Number(mk.volume);
-  let outputVolume = Math.max(0, Math.min(1, Number.isFinite(initialVolume) ? initialVolume : 1)) * outputHeadroom;
+  let outputVolume = outputGain(Number.isFinite(initialVolume) ? initialVolume : 1);
   let seekGain = 1;
   let seekSequence = 0;
   function applyOutputVolume() {
@@ -115,8 +120,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
 
   // --- Web Audio graph ----------------------------------------------------
   // Routing an element into Web Audio cannot be undone, so the graph is
-  // used only for EQ, a requested context rate or live lyrics. Volume and the output
-  // margin stay on mk.volume: Chromium applies the element's volume before
+  // used only for EQ, a requested context rate or live lyrics. Volume stays
+  // on mk.volume: Chromium applies the element's volume before
   // its audio enters the graph, so level is the same on either path.
   //   element -> source -> input -> dry ------------------> trim -> destination
   //                              \-> peaking x N -> wet -/
@@ -826,7 +831,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     },
     next() { return mk.skipToNextItem().then(() => (post(true), true)); },
     previous() { return mk.skipToPreviousItem().then(() => (post(true), true)); },
-    setVolume(x) { outputVolume = Math.max(0, Math.min(1, x)) * outputHeadroom; applyOutputVolume(); return true; },
+    setVolume(x) { outputVolume = outputGain(x); applyOutputVolume(); return true; },
     // Live EQ: gains glide, so playback never restarts.
     setEq(bands) {
       eqBands = normalizeBands(bands);
