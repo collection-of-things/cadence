@@ -129,6 +129,11 @@ export class SpotifyLibrespotAdapter extends ProviderViewAdapter {
       "--device", this.fifoPath,
       "--format", "S16",
       "--bitrate", "320",
+      // Cadence applies volume itself. librespot's own softvol otherwise
+      // starts at 50% on a 60 dB log curve, a -30 dB cut baked into the PCM.
+      "--mixer", "softvol",
+      "--volume-ctrl", "fixed",
+      "--initial-volume", "100",
       "--disable-audio-cache",
       // Player events -> stderr lines (Stopped/Playing/Paused/etc.) that we
       // can read for track state. Pipe output itself carries no end marker.
