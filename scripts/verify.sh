@@ -11,9 +11,25 @@ step "pnpm install (frozen)" && timeout 300 pnpm install --prefer-offline --froz
 step "typecheck" && timeout 300 pnpm -r typecheck || fail=1
 step "build" && timeout 300 pnpm -r build || fail=1
 step "unit tests" && timeout 300 pnpm -r test || fail=1
+# The result depends only on these files, so an unchanged set that passed here
+# is not checked again. FORCE_SPECS=1 checks it anyway.
+specs_key() {
+  { echo apps/desktop/scripts/check-specs.mjs
+    echo apps/desktop/node_modules/tla-ts/package.json
+    # The checker leaves its own *_TTrace_* files beside the specs.
+    find apps/desktop/spec/tla \( -name '*.tla' -o -name '*.cfg' \) ! -name '*_TTrace_*' | LC_ALL=C sort
+  } | while IFS= read -r f; do echo "$f $(git hash-object "$f")"; done | git hash-object --stdin
+}
+specs_passed=node_modules/.cache/cadence-specs-passed
 step "tla+ specs (model check + mutants)" && {
-  timeout 600 node apps/desktop/scripts/check-specs.mjs &&
-  timeout 900 node apps/desktop/scripts/check-specs.mjs --mutants
+  key=$(specs_key)
+  if [ -z "${FORCE_SPECS:-}" ] && [ "$(cat "$specs_passed" 2>/dev/null)" = "$key" ]; then
+    echo "SKIP — unchanged since they last passed here (FORCE_SPECS=1 to run)"
+  else
+    timeout 600 node apps/desktop/scripts/check-specs.mjs &&
+    timeout 900 node apps/desktop/scripts/check-specs.mjs --mutants &&
+    mkdir -p "$(dirname "$specs_passed")" && echo "$key" > "$specs_passed"
+  fi
 } || fail=1
 step "cargo build" && timeout 600 cargo build --manifest-path services/audio/Cargo.toml || fail=1
 step "cargo test" && timeout 600 cargo test --manifest-path services/audio/Cargo.toml || fail=1
