@@ -19,6 +19,9 @@ node apps/desktop/scripts/check-specs.mjs
 node apps/desktop/scripts/check-specs.mjs --mutants
 ```
 
+A check whose inputs haven't changed since it last came out as expected is
+reported as `(unchanged)` and not repeated. Add `--fresh` to repeat every check.
+
 Run these from the repository root to replay checker findings and random traces:
 
 ```sh
