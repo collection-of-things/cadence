@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REACHABILITY_PROBE } from "../src/adapters/providers/apple-musickit.js";
 
+// apple-musickit reaches ProviderSession, which imports electron; the probe never uses it.
+vi.mock("electron", () => ({ session: {}, BrowserWindow: class {}, webContents: {} }));
+
 /** Runs the page-side probe with the given browser network state. */
 function runProbe(onLine: boolean, fetchImpl: () => Promise<unknown>): Promise<string> {
   vi.stubGlobal("navigator", { onLine });
