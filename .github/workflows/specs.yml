@@ -1,0 +1,35 @@
+name: specs
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - apps/desktop/spec/tla/**
+      - apps/desktop/scripts/check-specs.mjs
+      - apps/desktop/package.json
+      - pnpm-lock.yaml
+      - .github/workflows/specs.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: specs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: tla+ model checks
+        run: node apps/desktop/scripts/check-specs.mjs
+      - name: tla+ mutation checks
+        run: node apps/desktop/scripts/check-specs.mjs --mutants
