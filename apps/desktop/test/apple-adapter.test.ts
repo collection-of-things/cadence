@@ -2,7 +2,7 @@
  * AppleMusicKitAdapter event/queue logic with a faked ProviderSession —
  * covers the council-flagged paths without a live music.apple.com.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { AppleMusicKitAdapter, parseContextRate, sampledAt } from "../src/adapters/providers/apple-musickit.js";
 import { ProviderEvalTimeout } from "../src/adapters/providers/provider-session.js";
 import type { AdapterEvent, QueueItem } from "@cadence/protocol";
@@ -103,10 +103,24 @@ const track = (id: string, uri?: string) =>
 const item = (queueId: string, id: string, uri?: string): QueueItem =>
   ({ queueId, track: track(id, uri) }) as QueueItem;
 
+/** signIn() waits this long for authorize() before leaving it pending. */
+const SETTLE_MS = 5_000;
+
+/** Start a sign-in whose authorize() stays pending, and run out its settle window. Needs fake timers. */
+async function signInPastSettle(adapter: AppleMusicKitAdapter): Promise<void> {
+  const signedIn = adapter.signIn();
+  await vi.advanceTimersByTimeAsync(SETTLE_MS);
+  await signedIn;
+}
+
 describe("apple adapter page events", () => {
   let adapter: AppleMusicKitAdapter;
   let sess: FakeSession;
   let events: AdapterEvent[];
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   beforeEach(() => {
     const m = makeAdapter();
@@ -431,6 +445,7 @@ describe("apple adapter page events", () => {
   });
 
   it("sign-in leaves the web player hidden and retries focus the popup", async () => {
+    vi.useFakeTimers();
     const reveal = vi.spyOn(sess, "reveal");
     const focusPopup = vi.spyOn(sess, "focusPopup");
     const orig = sess.eval.bind(sess);
@@ -439,7 +454,7 @@ describe("apple adapter page events", () => {
       // authorize() stays pending — the popup is open, user typing.
       return expr.includes("cadenceCtl.authorize()") ? new Promise<boolean>(() => {}) : Promise.resolve(true);
     };
-    await adapter.signIn();
+    await signInPastSettle(adapter);
     const authCalls = sess.evals.filter((e) => e.includes("cadenceCtl.authorize()")).length;
     await adapter.signIn(); // second click — must not stack another authorize()
     expect(sess.evals.filter((e) => e.includes("cadenceCtl.authorize()")).length).toBe(authCalls);
@@ -449,6 +464,7 @@ describe("apple adapter page events", () => {
   });
 
   it("popup close without auth ends the attempt and hides the window", async () => {
+    vi.useFakeTimers();
     const orig = sess.eval.bind(sess);
     let hides = 0;
     (sess as any).hide = () => hides++;
@@ -456,25 +472,27 @@ describe("apple adapter page events", () => {
       sess.evals.push(expr);
       return expr.includes("cadenceCtl.authorize()") ? new Promise<boolean>(() => {}) : Promise.resolve(true);
     };
-    await adapter.signIn();
+    await signInPastSettle(adapter);
     sess.openPopup();
     sess.hasOpenPopups = false;
     sess.closePopup();
     // Grace period for a successful auth to land — hide happens ~2.5s later.
+    await vi.advanceTimersByTimeAsync(2_400);
     expect(hides).toBe(0);
-    await new Promise((r) => setTimeout(r, 2_700));
+    await vi.advanceTimersByTimeAsync(300);
     expect(hides).toBe(1);
     expect((adapter as any).signInPending).toBe(false);
     (sess as any).eval = orig;
   });
 
   it("sign-out while a sign-in is pending releases the attempt", async () => {
+    vi.useFakeTimers();
     const orig = sess.eval.bind(sess);
     (sess as any).eval = (expr: string) => {
       sess.evals.push(expr);
       return expr.includes("cadenceCtl.authorize()") ? new Promise<boolean>(() => {}) : Promise.resolve(true);
     };
-    await adapter.signIn();
+    await signInPastSettle(adapter);
     expect((adapter as any).signInPending).toBe(true);
     await adapter.signOut();
     expect((adapter as any).signInPending).toBe(false);
@@ -494,6 +512,7 @@ describe("apple adapter page events", () => {
   });
 
   it("fallback click that opens no popup reports an error at the deadline", async () => {
+    vi.useFakeTimers();
     const orig = sess.eval.bind(sess);
     (sess as any).eval = (expr: string) => {
       sess.evals.push(expr);
@@ -502,13 +521,14 @@ describe("apple adapter page events", () => {
     };
     await adapter.signIn();
     expect((adapter as any).signInPending).toBe(true);
-    await new Promise((r) => setTimeout(r, 8_300));
+    await vi.advanceTimersByTimeAsync(8_300);
     expect((adapter as any).signInPending).toBe(false);
     expect(events.some((e) => e.kind === "error" && /couldn't open/.test(e.message ?? ""))).toBe(true);
     (sess as any).eval = orig;
   });
 
   it("a stale authorize() rejection can't release a newer attempt", async () => {
+    vi.useFakeTimers();
     const orig = sess.eval.bind(sess);
     const resolvers: Array<(v: boolean) => void> = [];
     (sess as any).eval = (expr: string) => {
@@ -517,17 +537,18 @@ describe("apple adapter page events", () => {
         ? new Promise<boolean>((res) => resolvers.push(res))
         : Promise.resolve(true);
     };
-    await adapter.signIn(); // attempt 1 — authed pending
+    await signInPastSettle(adapter); // attempt 1 — authed pending
     await adapter.signOut(); // invalidates attempt 1
-    await adapter.signIn(); // attempt 2 — pending again
+    await signInPastSettle(adapter); // attempt 2 — pending again
     expect((adapter as any).signInPending).toBe(true);
     resolvers[0]!(false); // attempt 1's eval settles late — must not touch attempt 2
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.advanceTimersByTimeAsync(20);
     expect((adapter as any).signInPending).toBe(true);
     (sess as any).eval = orig;
   });
 
   it("a new popup inside the close-grace cancels the dismissal", async () => {
+    vi.useFakeTimers();
     const orig = sess.eval.bind(sess);
     let hides = 0;
     (sess as any).hide = () => hides++;
@@ -535,12 +556,12 @@ describe("apple adapter page events", () => {
       sess.evals.push(expr);
       return expr.includes("cadenceCtl.authorize()") ? new Promise<boolean>(() => {}) : Promise.resolve(true);
     };
-    await adapter.signIn();
+    await signInPastSettle(adapter);
     sess.openPopup();
     sess.hasOpenPopups = false;
     sess.closePopup(); // grace armed
     sess.openPopup(); // new popup inside the grace window — cancel it
-    await new Promise((r) => setTimeout(r, 2_700));
+    await vi.advanceTimersByTimeAsync(2_700);
     expect(hides).toBe(0);
     expect((adapter as any).signInPending).toBe(true);
     (sess as any).eval = orig;
