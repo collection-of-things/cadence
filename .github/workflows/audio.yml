@@ -1,0 +1,44 @@
+name: audio
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - services/audio/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/gen-fixtures.sh
+      - scripts/probe-audio.sh
+      - scripts/probe-audio.mjs
+      - .github/workflows/audio.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: audio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26
+      - name: set up Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: ffmpeg libasound2-dev libpipewire-0.3-dev libspa-0.2-dev pkg-config
+      - name: audio service build + test
+        run: |
+          cargo build --manifest-path services/audio/Cargo.toml
+          cargo test --manifest-path services/audio/Cargo.toml
+      - name: headless playback probe
+        run: |
+          bash scripts/gen-fixtures.sh
+          bash scripts/probe-audio.sh
+      - name: loom ring model
+        run: cargo run --manifest-path services/audio/loom-check/Cargo.toml --release
