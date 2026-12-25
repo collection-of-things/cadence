@@ -130,6 +130,21 @@ describe('event -> state mapping', () => {
     expect(session.runtime.clock.atMs).toBe(2000);
   });
 
+  it('tells clock listeners about ticks, snapshots and seeks until they unsubscribe', () => {
+    const listener = vi.fn();
+    const off = session.runtime.onClock(listener);
+    session.dispatch({ kind: 'position', positionMs: 42_000, atMs: 2000, generationId: 1 });
+    expect(listener).toHaveBeenCalledTimes(1);
+    session.dispatch({ kind: 'snapshot', snapshot: snap({ status: 'paused', positionMs: 5000 }) });
+    expect(listener).toHaveBeenCalledTimes(2);
+    session.seek(1000);
+    expect(listener.mock.calls.length).toBeGreaterThanOrEqual(3);
+    off();
+    listener.mockClear();
+    session.seek(2000);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it('keeps the latest position tick when the snapshot is rebuilt by another event', () => {
     session.dispatch({ kind: 'position', positionMs: 42_000, atMs: 2000, generationId: 1 });
     session.dispatch({ kind: 'queue', queue: queue([qItem('a'), qItem('b')]) });
