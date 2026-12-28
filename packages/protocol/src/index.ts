@@ -62,6 +62,12 @@ export interface RouteCapabilities {
   };
   /** The adapter implements a real sign-out (partition/token reset). */
   canSignOut?: boolean;
+  /** Opaque non-reversible fingerprint of the signed-in account, for cache isolation. */
+  accountId?: string;
+  /** A sign-in window is open and waiting for the listener. */
+  signingIn?: boolean;
+  /** The service is playing an advertisement in place of the current song. */
+  adPlaying?: boolean;
   /** Free-form notes surfaced in the UI tooltip/settings, e.g. known provider limits. */
   notes: string[];
 }

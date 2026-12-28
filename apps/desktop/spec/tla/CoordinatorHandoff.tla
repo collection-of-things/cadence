@@ -249,7 +249,9 @@ PrepareResolve ==
        \/ \* failed — restore index to whatever the lease names: if a
           \* self-promotion interleaved during prepare, the engine's truth
           \* wins; otherwise this equals the remembered previous index.
-          /\ currentIndex' = IF lease.qid \in Items THEN lease.qid ELSE si.prevIdx
+          /\ currentIndex' = IF lease.qid \in Items THEN lease.qid
+                             ELSE IF si.prevIdx \in removed THEN currentIndex
+                             ELSE si.prevIdx
           /\ status' = "error"
           /\ si' = [si EXCEPT !.phase = "failed"]
           /\ advanceDue' = FALSE
@@ -377,6 +379,34 @@ PlayResolve ==
                          userStarts, handledEnded, stoppedBad,
                          staleStomp, movedAdvance, succ, removed>>
 
+\* A newer user command waits behind a start that is still loading: the
+\* start is given up. Everything it or the session before it may sound is
+\* stopped, the lease is released, and the waiting command starts its own
+\* song. (native/crates/coordinator only: coordinator.ts lets the start
+\* finish first, which is the same model without this action.)
+Overtaken ==
+    /\ stepCount < MaxSteps
+    /\ stepCount' = stepCount + 1
+    /\ si.phase \in {"prepare", "play"}
+    /\ \E i \in DOMAIN startQueue : ~startQueue[i].advance
+    /\ LET touched == {lease.route, active} \cup
+                       (IF si.phase = "play" THEN {si.route} ELSE {})
+       IN \/ /\ sounding' = [r \in Routes |-> IF r \in touched THEN FALSE ELSE sounding[r]]
+             /\ stoppedBad' = stoppedBad \ touched
+          \/ \* teardown failure is reported per-route and cannot wedge the next start
+             /\ stoppedBad' = stoppedBad \cup (touched \cap Routes)
+             /\ UNCHANGED sounding
+    /\ lease' = NoLease
+    /\ active' = "none"
+    /\ status' = "loading"
+    /\ pendingPrefetch' = NoPf
+    /\ armedGen' = 0
+    /\ armedQid' = 0
+    /\ si' = InitSi
+    /\ advanceDue' = (\E i \in DOMAIN startQueue : startQueue[i].advance)
+    /\ UNCHANGED <<generation, currentIndex, inFlight, startQueue, userStarts,
+                   handledEnded, staleStomp, movedAdvance, succ, removed>>
+
 \* -------------------------------------------------------------------------
 \* Environment: adapter events, promotion timer, prefetch resolution
 \* -------------------------------------------------------------------------
@@ -492,10 +522,11 @@ EnginePromoted(q, resolved) ==
 QueueRemove(i) ==
     /\ stepCount < MaxSteps
     /\ stepCount' = stepCount + 1
-    /\ si.phase = "idle"
+    /\ si.phase \in {"idle", "prepare", "play"}
     /\ i \in Items \ removed
     /\ i /= lease.qid
     /\ i /= currentIndex
+    /\ i /= si.idx
     /\ i /= pendingPrefetch.qid
     /\ i /= armedQid
     /\ \A k \in DOMAIN startQueue :
@@ -590,7 +621,7 @@ Next ==
     \/ (\E i \in Items : UserStart(i))
     \/ DropStart \/ Done
     \/ BeginStart \/ PrepareResolve \/ FailSettle \/ StopOutResolve
-    \/ CommitLease \/ ResilenceResolve \/ PlayResolve
+    \/ CommitLease \/ ResilenceResolve \/ PlayResolve \/ Overtaken
     \/ EngineStarted
     \/ (\E resolved \in BOOLEAN : EngineEnded(resolved) \/ (\E q \in Items \cup {9} : EnginePromoted(q, resolved)))
     \/ TimerFire \/ PrefetchResolve \/ (\E i \in Items : QueueRemove(i))
@@ -670,11 +701,18 @@ PlayingMeansSounding ==
     (status = "playing" /\ si.phase = "idle") =>
         (HasLease /\ (sounding[lease.route] \/ advancePending))
 
+\* "loading" with no start in flight is only the moment between giving one
+\* up and the command that overtook it: it must still be in line. (The last
+\* generation is the model's own bound, where DropStart discards links.)
+LoadingMeansStarting ==
+    (status = "loading" /\ si.phase = "idle" /\ generation < MaxGen) =>
+        \E i \in DOMAIN startQueue : ~startQueue[i].advance
+
 \* An ended-advance that reached a real play must target the successor of
 \* the ENDED item — not a provisional index baked at event time.
 AdvanceTargetSound ==
     si.phase \in {"prepare", "stopout", "commit", "resile", "play"} /\
-    si.advance /\ si.endedQid /= 0 =>
+    si.advance /\ si.endedQid /= 0 /\ si.endedQid \notin removed =>
         si.idx = succ[si.endedQid]
 
 \* LIVENESS: a started handoff always settles — unless the exploration

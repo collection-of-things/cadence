@@ -15,9 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Sample type carried to a device — f32/s32/s16, little-endian on wire.
-pub trait PcmSample:
-    Copy + Default + Send + Sync + 'static + crate::ringbuf::RingWord
-{
+pub trait PcmSample: Copy + Default + Send + Sync + 'static + crate::ringbuf::RingWord {
     const BYTES: usize;
 }
 impl PcmSample for f32 {
@@ -61,6 +59,7 @@ impl FeedGuard {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(j) = self.join.take() {
+            j.thread().unpark();
             let _ = j.join();
         }
     }
@@ -82,6 +81,11 @@ fn feed_capacity(min_capacity: usize, channels: usize) -> usize {
     // +1: the ring keeps one slot to disambiguate full/empty, so 2*chunk
     // of capacity holds only 2*chunk-1 usable slots.
     min_capacity.max(2 * chunk + 1)
+}
+
+/// The samples a device callback finds staged: ~60ms of cover, and never less than 8192.
+fn staging_capacity(neg: &Negotiated) -> usize {
+    (neg.rate as usize * neg.channels as usize / 16).max(8192)
 }
 
 /// Spawn a feeder thread that pulls `core` into a lock-free staging ring.
@@ -106,13 +110,15 @@ pub fn spawn_feed<T: PcmSample>(
     // would split a frame across pulls and skew position accounting.
     let chunk = (2048 / channels.max(1)).max(1) * channels.max(1);
     let capacity = feed_capacity(min_capacity, channels);
+    // Some sources come in only as fast as they are heard, and now and then a moment late. What they have is
+    // staged at once, and silence only when this little is left: staged earlier, it would be heard
+    // although the sound came in time.
+    let low_water = chunk.min(capacity / 2);
     let (prod, cons) = ringbuf::channel::<T>(capacity);
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = Arc::clone(&stop);
     let core2 = Arc::clone(core);
-    let epoch = Arc::clone(
-        &core.lock().unwrap_or_else(|p| p.into_inner()).clear_epoch,
-    );
+    let epoch = Arc::clone(&core.lock().unwrap_or_else(|p| p.into_inner()).clear_epoch);
     let join = std::thread::Builder::new()
         .name("pcm-feed".into())
         .spawn(move || {
@@ -135,11 +141,12 @@ pub fn spawn_feed<T: PcmSample>(
                         seen = tag;
                         prod.clear();
                     }
-                    if c.paused {
+                    if c.render_idle() {
                         // Skip writes while paused so the ring keeps the
                         // pre-pause tail — resume continues seamlessly.
+                        c.park_render_thread();
                         drop(c);
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        std::thread::park();
                         continue;
                     }
                     if c.ended_pending {
@@ -151,17 +158,37 @@ pub fn spawn_feed<T: PcmSample>(
                         std::thread::sleep(std::time::Duration::from_millis(2));
                         continue;
                     }
-                    if prod.free_space() < scratch.len() {
+                    let missing = scratch.len().saturating_sub(prod.free_space());
+                    if missing > 0 {
+                        // Until the device has played that much. The rest of the ring covers a
+                        // late wake, and a flush or a stop ends the wait at once.
+                        let rate = c.negotiated.rate.max(1) as usize * channels.max(1);
+                        let wait = std::time::Duration::from_secs_f64(missing as f64 / rate as f64);
+                        c.park_render_thread();
                         drop(c);
-                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        std::thread::park_timeout(wait.max(std::time::Duration::from_millis(2)));
                         continue;
                     }
-                    pull(&mut c, &mut scratch);
+                    let frame = channels.max(1);
+                    let want = match c.coming_in().map(|ready| ready / frame * frame) {
+                        Some(0) => {
+                            let staged = (capacity - 1).saturating_sub(prod.free_space());
+                            if staged > low_water {
+                                drop(c);
+                                std::thread::sleep(std::time::Duration::from_millis(4));
+                                continue;
+                            }
+                            (chunk / frame / 4).max(1) * frame
+                        }
+                        Some(ready) => ready.min(chunk),
+                        None => chunk,
+                    };
+                    pull(&mut c, &mut scratch[..want]);
                     // free_space can't shrink between the check above
                     // and here — head only ever advances, and the
                     // fence never lets it regress below a clear.
-                    let written = prod.write(&scratch);
-                    debug_assert_eq!(written, scratch.len());
+                    let written = prod.write(&scratch[..want]);
+                    debug_assert_eq!(written, want);
                 }
             }
         })?;
@@ -241,7 +268,6 @@ pub trait DeviceCaps: Send + Sync {
     }
 }
 
-
 /// spa_audio_channel ordinals (spa/param/audio/raw.h) for stream
 /// position maps.
 pub(crate) mod chan {
@@ -320,12 +346,10 @@ pub(crate) fn layout_named(name: &str) -> Option<Vec<u32>> {
             FL, FR, FC, LFE, RL, RR, FLC, FRC, SL, SR, TFL, TFR, TRL, TRR,
         ],
         "9.1.6" => vec![
-            FL, FR, FC, LFE, RL, RR, FLC, FRC, SL, SR, TFL, TFR, TRL, TRR,
-            TSL, TSR,
+            FL, FR, FC, LFE, RL, RR, FLC, FRC, SL, SR, TFL, TFR, TRL, TRR, TSL, TSR,
         ],
         "hexadecagonal" => vec![
-            FL, FR, FC, RL, RR, RC, SL, SR, TFL, TFC, TFR, TRL, TRC, TRR,
-            FLW, FRW,
+            FL, FR, FC, RL, RR, RC, SL, SR, TFL, TFC, TFR, TRL, TRC, TRR, FLW, FRW,
         ],
         _ => return None,
     })
@@ -335,10 +359,7 @@ pub(crate) fn layout_named(name: &str) -> Option<Vec<u32>> {
 /// positions. A declared name that mismatches the channel count is
 /// ignored; ffmpeg's per-count defaults (av_get_default_channel_layout)
 /// cover the rest.
-pub fn resolve_positions(
-    layout: Option<&str>,
-    channels: u32,
-) -> Option<Vec<u32>> {
+pub fn resolve_positions(layout: Option<&str>, channels: u32) -> Option<Vec<u32>> {
     use chan::*;
     if let Some(name) = layout {
         if let Some(p) = layout_named(name) {
@@ -497,18 +518,28 @@ impl NullSink {
             .spawn(move || {
                 let frames_per_tick = (neg.rate as usize / 50).max(64); // 20ms
                 let n = frames_per_tick * neg.channels as usize;
-                let tick = std::time::Duration::from_secs_f64(frames_per_tick as f64 / neg.rate as f64);
+                let tick =
+                    std::time::Duration::from_secs_f64(frames_per_tick as f64 / neg.rate as f64);
                 let mut buf_f = vec![0f32; n];
                 let mut buf_i = vec![0i32; n];
                 let mut buf_16 = vec![0i16; n];
+                // A sleep always lasts a little too long. Measured from the last tick, the device
+                // would play songs a tenth too slow.
+                let mut due = std::time::Instant::now();
                 while !stop2.load(Ordering::Relaxed) {
-                    let t0 = std::time::Instant::now();
                     {
                         // Test driver, not a real-time thread: a blocking
                         // lock keeps rendered output deterministic. This is
                         // deadlock-safe because control threads never hold
                         // `core` across sink stop/join (see Engine::rebuild_stream).
                         let mut c = core.lock().unwrap();
+                        if c.render_idle() {
+                            c.park_render_thread();
+                            drop(c);
+                            std::thread::park();
+                            due = std::time::Instant::now();
+                            continue;
+                        }
                         match neg.kind {
                             PcmKind::F32 => c.pull_f32(&mut buf_f),
                             PcmKind::S32 => c.pull_s32(&mut buf_i),
@@ -516,10 +547,9 @@ impl NullSink {
                         }
                     }
                     if !fast {
-                        let elapsed = t0.elapsed();
-                        if elapsed < tick {
-                            std::thread::sleep(tick - elapsed);
-                        }
+                        let now = std::time::Instant::now();
+                        due = (due + tick).max(now.checked_sub(tick * 5).unwrap_or(now));
+                        std::thread::sleep(due.saturating_duration_since(now));
                     } else {
                         // still yield so producers/monitor get CPU
                         std::thread::sleep(std::time::Duration::from_micros(200));
@@ -527,7 +557,10 @@ impl NullSink {
                 }
             })
             .expect("spawn null sink");
-        NullSink { stop, join: Some(join) }
+        NullSink {
+            stop,
+            join: Some(join),
+        }
     }
 }
 
@@ -535,8 +568,93 @@ impl Sink for NullSink {
     fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(j) = self.join.take() {
+            j.thread().unpark();
             let _ = j.join();
         }
+    }
+}
+
+/// The virtual device as a real one plays: a feeder keeps a staging ring topped up, and the sound
+/// leaves it in small callbacks. So a silent run knows the sound as long before it is due as a run
+/// that is heard, and seeks and pauses find the same tail in the ring.
+struct StagedNullCaps(NullCaps);
+
+impl DeviceCaps for StagedNullCaps {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+    fn default_rate(&self) -> u32 {
+        self.0.default_rate()
+    }
+    fn default_channels(&self) -> u32 {
+        self.0.default_channels()
+    }
+    fn accepts(&self, rate: u32, channels: u32, depth: BitDepth) -> Option<PcmKind> {
+        self.0.accepts(rate, channels, depth)
+    }
+    fn list(&self) -> Vec<DeviceDesc> {
+        self.0.list()
+    }
+    fn open_stream(&self, neg: &Negotiated, core: Arc<Mutex<OutputCore>>) -> Result<Box<dyn Sink>> {
+        Ok(match neg.kind {
+            PcmKind::F32 => Box::new(StagedNullSink::spawn(neg, core, OutputCore::pull_f32)?),
+            PcmKind::S32 => Box::new(StagedNullSink::spawn(neg, core, OutputCore::pull_s32)?),
+            PcmKind::S16 => Box::new(StagedNullSink::spawn(neg, core, OutputCore::pull_s16)?),
+        })
+    }
+}
+
+struct StagedNullSink {
+    feed: FeedGuard,
+    device: FeedGuard,
+    staged: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl StagedNullSink {
+    fn spawn<T: PcmSample>(
+        neg: &Negotiated,
+        core: Arc<Mutex<OutputCore>>,
+        pull: fn(&mut OutputCore, &mut [T]),
+    ) -> Result<Self> {
+        let ch = neg.channels as usize;
+        let paused = Arc::clone(&core.lock().unwrap_or_else(|p| p.into_inner()).paused_flag);
+        let (cons, feed) = spawn_feed(&core, pull, staging_capacity(neg), ch)?;
+        let staged = cons.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        // What CoreAudio asks for at a time.
+        const FRAMES: usize = 512;
+        let tick = std::time::Duration::from_secs_f64(FRAMES as f64 / f64::from(neg.rate.max(1)));
+        let join = std::thread::Builder::new()
+            .name("null-sink".into())
+            .spawn(move || {
+                let mut out = vec![T::default(); FRAMES * ch];
+                let mut due = std::time::Instant::now();
+                while !stopped.load(Ordering::Relaxed) {
+                    drain_paused(&cons, &paused, &mut out);
+                    let now = std::time::Instant::now();
+                    due = (due + tick).max(now.checked_sub(tick * 5).unwrap_or(now));
+                    std::thread::sleep(due.saturating_duration_since(now));
+                }
+            })?;
+        Ok(StagedNullSink {
+            feed,
+            device: FeedGuard {
+                stop,
+                join: Some(join),
+            },
+            staged: Box::new(move || (staged.available() / ch) as u64),
+        })
+    }
+}
+
+impl Sink for StagedNullSink {
+    fn stop(&mut self) {
+        self.device.stop();
+        self.feed.stop();
+    }
+    fn staged_frames(&self) -> u64 {
+        (self.staged)()
     }
 }
 
@@ -685,7 +803,6 @@ impl CpalCaps {
             positions: resolve_positions(None, d.channels() as u32),
         }
     }
-
 }
 
 impl DeviceCaps for CpalCaps {
@@ -762,10 +879,10 @@ impl DeviceCaps for CpalCaps {
                     .map(|c| (c.sample_rate(), c.channels() as u32))
                     .unwrap_or((0, 0));
                 out.push(DeviceDesc {
-                    is_default: default_id
-                        .as_ref()
-                        .zip(d.id().ok())
-                        .map_or_else(|| Some(&d) == default_device.as_ref(), |(id, other)| *id == other),
+                    is_default: default_id.as_ref().zip(d.id().ok()).map_or_else(
+                        || Some(&d) == default_device.as_ref(),
+                        |(id, other)| *id == other,
+                    ),
                     name,
                     default_sample_rate_hz: rate,
                     channels: ch,
@@ -817,11 +934,20 @@ impl DeviceCaps for CpalCaps {
         // block on `core`'s mutex — it drains a lock-free staging ring that
         // a feeder thread keeps topped up. ~60ms of cover: a momentarily
         // contended pull no longer surfaces as an audible silence gap.
-        let capacity = (neg.rate as usize * neg.channels as usize / 16).max(8192);
+        let capacity = staging_capacity(neg);
         let ch = neg.channels as usize;
-        let paused = Arc::clone(
-            &core.lock().unwrap_or_else(|p| p.into_inner()).paused_flag,
-        );
+        let rate = neg.rate.max(1) as u64;
+        let delay_frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let max_delay_frames = rate * 2;
+        let record_delay = move |info: &cpal::OutputCallbackInfo,
+                                 target: &std::sync::atomic::AtomicU64| {
+            let ts = info.timestamp();
+            if let Some(delay) = ts.playback.checked_duration_since(ts.callback) {
+                let frames = ((delay.as_nanos() * u128::from(rate)) / 1_000_000_000) as u64;
+                target.store(frames.min(max_delay_frames), Ordering::Relaxed);
+            }
+        };
+        let paused = Arc::clone(&core.lock().unwrap_or_else(|p| p.into_inner()).paused_flag);
         let staged_fn: Box<dyn Fn() -> u64 + Send + Sync>;
         let (stream, feed) = match neg.kind {
             PcmKind::F32 => {
@@ -829,10 +955,14 @@ impl DeviceCaps for CpalCaps {
                 let staged_c = cons.clone();
                 staged_fn = Box::new(move || (staged_c.available() / ch) as u64);
                 let pa = Arc::clone(&paused);
+                let df = Arc::clone(&delay_frames);
                 (
                     self.device.build_output_stream::<f32, _, _>(
                         config,
-                        move |data: &mut [f32], _| drain_paused(&cons, &pa, data),
+                        move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                            record_delay(info, &df);
+                            drain_paused(&cons, &pa, data);
+                        },
                         make_err_cb(&dead),
                         None,
                     )?,
@@ -844,10 +974,14 @@ impl DeviceCaps for CpalCaps {
                 let staged_c = cons.clone();
                 staged_fn = Box::new(move || (staged_c.available() / ch) as u64);
                 let pa = Arc::clone(&paused);
+                let df = Arc::clone(&delay_frames);
                 (
                     self.device.build_output_stream::<i32, _, _>(
                         config,
-                        move |data: &mut [i32], _| drain_paused(&cons, &pa, data),
+                        move |data: &mut [i32], info: &cpal::OutputCallbackInfo| {
+                            record_delay(info, &df);
+                            drain_paused(&cons, &pa, data);
+                        },
                         make_err_cb(&dead),
                         None,
                     )?,
@@ -859,10 +993,14 @@ impl DeviceCaps for CpalCaps {
                 let staged_c = cons.clone();
                 staged_fn = Box::new(move || (staged_c.available() / ch) as u64);
                 let pa = Arc::clone(&paused);
+                let df = Arc::clone(&delay_frames);
                 (
                     self.device.build_output_stream::<i16, _, _>(
                         config,
-                        move |data: &mut [i16], _| drain_paused(&cons, &pa, data),
+                        move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
+                            record_delay(info, &df);
+                            drain_paused(&cons, &pa, data);
+                        },
                         make_err_cb(&dead),
                         None,
                     )?,
@@ -880,6 +1018,7 @@ impl DeviceCaps for CpalCaps {
             feed,
             dead,
             staged: staged_fn,
+            delay_frames,
         }))
     }
 }
@@ -889,6 +1028,7 @@ struct CpalSink {
     feed: FeedGuard,
     dead: Arc<AtomicBool>,
     staged: Box<dyn Fn() -> u64 + Send + Sync>,
+    delay_frames: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Sink for CpalSink {
@@ -903,6 +1043,10 @@ impl Sink for CpalSink {
 
     fn staged_frames(&self) -> u64 {
         (self.staged)()
+    }
+
+    fn device_delay_frames(&self) -> u64 {
+        self.delay_frames.load(Ordering::Relaxed)
     }
 
     fn drain_fallback_ms(&self) -> u64 {
@@ -1033,13 +1177,12 @@ pub fn open_sink(
             // reject it while having a perfectly usable default. The
             // caller commits the returned format and caps.
             let cpal_neg = c.renegotiate(neg);
-            c.open_stream(&cpal_neg, Arc::clone(core)).map(|sink| {
-                OpenedSink {
+            c.open_stream(&cpal_neg, Arc::clone(core))
+                .map(|sink| OpenedSink {
                     sink,
                     negotiated: cpal_neg,
                     caps: Some(c as Arc<dyn DeviceCaps>),
-                }
-            })
+                })
         }
         other => other.map(|sink| OpenedSink {
             sink,
@@ -1072,11 +1215,16 @@ pub fn device_caps(name: Option<&str>) -> Result<Arc<dyn DeviceCaps>> {
 /// Initial device capabilities for the configured mode.
 pub fn initial_caps(cfg: &EngineConfig) -> Result<Arc<dyn DeviceCaps>> {
     if cfg.null_sink {
-        Ok(Arc::new(NullCaps {
+        let caps = NullCaps {
             rate: cfg.null_rate,
             channels: 2,
             fast: cfg.null_fast,
-        }))
+        };
+        Ok(if cfg.null_staged {
+            Arc::new(StagedNullCaps(caps))
+        } else {
+            Arc::new(caps)
+        })
     } else {
         device_caps(None)
     }

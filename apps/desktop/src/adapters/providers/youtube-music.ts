@@ -7,12 +7,18 @@
  * media element — the same approach as Kaset/Pear. Correct-song-over-gapless
  * on any doubt.
  *
- * Catalog: youtubei.js (Innertube) reusing the session's cookies so browse and
- * playback stay tied to one account. Search is implemented; when the page or
- * parsing breaks, the caller can fall back to the provider page itself.
+ * Catalog: the page's own InnerTube requests, made from the same partition so
+ * browsing and playback stay on one account. Neither needs an account; the
+ * listener's library does.
+ *
+ * Sign-in: Google's page in a window of its own. The playback view stays
+ * hidden throughout and is loaded again once there is a new account.
  */
 
+import { createHash } from "node:crypto";
 import type {
+  CatalogPage,
+  CatalogRequest,
   PlaybackLease,
   QueueItem,
   RouteCapabilities,
@@ -20,12 +26,17 @@ import type {
 } from "@cadence/protocol";
 import { ProviderViewAdapter } from "./provider-adapter-base.js";
 import { RouteError } from "../route-error.js";
-import { ProviderEvalTimeout, ProviderSession } from "./provider-session.js";
+import { accountCookie } from "./innertube.js";
+import { ProviderEvalTimeout, ProviderSession, type SignInWindow } from "./provider-session.js";
 import { YouTubeMusicCatalog } from "./youtube-music-catalog.js";
+import { pageSpectrum } from "./spectrum.js";
 import { YTM_CONTROLLER_JS } from "./inject/ytm-controller.js";
 
 /** The catalog surface the adapter searches through (injectable for tests). */
 export interface YtmCatalogLike {
+  query(req: CatalogRequest): Promise<CatalogPage>;
+  /** Ask YouTube Music afresh whether the account is signed in. */
+  signedIn(): Promise<boolean>;
   searchTracks(query: string, limit?: number): Promise<TrackRef[]>;
 }
 
@@ -38,6 +49,7 @@ interface YtmPlayerState {
   state: "idle" | "playing" | "paused" | "buffering" | "ended";
   positionMs: number;
   durationMs: number;
+  sampledAtMs?: number;
   volume: number;
   title: string;
   byline: string;
@@ -49,30 +61,62 @@ interface YtmPlayerState {
   ad: boolean;
 }
 
-/** Google account cookies present only in a signed-in partition. */
-const YTM_AUTH_COOKIES = /^(SAPISID|__Secure-3PAPISID|LOGIN_INFO)$/;
+const HOME = "https://music.youtube.com/";
+/** Where YouTube Music's own "Sign in" leads; Google comes back to HOME. */
+const SIGN_IN_URL = `https://accounts.google.com/ServiceLogin?${new URLSearchParams({
+  ltmpl: "music",
+  service: "youtube",
+  uilel: "3",
+  passive: "true",
+  continue: `https://www.youtube.com/signin?${new URLSearchParams({ action_handle_signin: "true", app: "desktop", hl: "en", next: HOME })}`,
+  hl: "en",
+})}`;
+/** The host gives a sign-in request 10 seconds; the window can take longer to fill. */
+const SIGN_IN_OPENS_MS = 7_000;
+
+/** Signing in ends on YouTube Music, or on YouTube when Google drops the way back. */
+function signInIsDone(raw: string): boolean {
+  const url = new URL(raw);
+  return url.hostname === "music.youtube.com" || (url.hostname === "www.youtube.com" && url.pathname === "/");
+}
 
 export class YouTubeMusicAdapter extends ProviderViewAdapter {
   readonly route = "youtube-music" as const;
   private session: ProviderSession;
-  private catalogClient: YtmCatalogLike | null;
+  private readonly catalogClient: YtmCatalogLike;
   private generation: number | null = null;
   private volume = 1;
   private queueId: string | null = null;
+  /** The song that was asked for, until it is heard. */
+  private unstarted: TrackRef | null = null;
   private endedGeneration = -1;
   private signedIn: boolean | null = null;
   private pageBootId: string | null = null;
+  /** The playback view still belongs to the account before this one. */
+  private viewIsStale = false;
+  private signInWindow: SignInWindow | null = null;
+  /** Claimed from the click until the listener is signed in or gives up. */
+  private signingIn = false;
+  private signInProblem: string | null = null;
+  private adPlaying = false;
+  /** Someone draws the sound of what is playing. */
+  private listening = false;
+  private signOutInFlight: Promise<void> | null = null;
   private destroyed = false;
 
   constructor(deps: YouTubeMusicAdapterDeps = {}) {
     super();
-    this.catalogClient = deps.catalog ?? null;
     this.session = new ProviderSession({
       partition: "persist:provider-youtube",
       url: "https://music.youtube.com",
       // Re-installed after hard loads (reload fallback, sign-in round-trips).
       injectScript: YTM_CONTROLLER_JS,
       onEvent: (e) => this.onPageEvent(e.name, e.data),
+    });
+    this.catalogClient = deps.catalog ?? new YouTubeMusicCatalog({
+      session: this.session,
+      onSignedIn: () => this.setSignedIn(true),
+      onSignedOut: () => this.setSignedIn(false),
     });
   }
 
@@ -99,39 +143,63 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
   }
 
   async prepare(): Promise<void> {
-    await this.session.prepare();
-    await this.ensureController();
+    await this.ensureView();
     await this.refreshSignedIn();
+  }
+
+  /** The hidden player page, ready for commands and on the current account. */
+  private async ensureView(): Promise<void> {
+    // A view opened while the partition is being cleared would keep what is cleared.
+    await this.signOutInFlight?.catch(() => {});
+    await this.session.prepare();
+    if (this.viewIsStale) {
+      this.viewIsStale = false;
+      const before = this.pageBootId;
+      this.session.reload();
+      await this.ensureController(20_000, before ?? undefined);
+      return;
+    }
+    await this.ensureController();
+  }
+
+  private setSignedIn(signedIn: boolean): void {
+    if (signedIn === this.signedIn) return;
+    this.signedIn = signedIn;
+    this.emit({ kind: "capabilitiesChanged" });
   }
 
   /** Page config is authoritative once loaded; auth cookies otherwise. */
   private async refreshSignedIn(): Promise<void> {
+    if (this.viewIsStale) return;
     let next: boolean | null = null;
     try {
       next = await this.session.eval<boolean | null>(`window.__cadenceCtl.isSignedIn()`);
     } catch {
       /* controller may not be ready yet */
     }
-    next ??= await this.session.hasSessionCookies(YTM_AUTH_COOKIES);
-    if (next !== this.signedIn) {
-      this.signedIn = next;
-      this.emit({ kind: "capabilitiesChanged" });
-    }
+    this.setSignedIn(next ?? (await this.hasAccount()));
+  }
+
+  private async hasAccount(): Promise<boolean> {
+    return accountCookie(await this.session.cookies()) !== "";
   }
 
   async capabilities(): Promise<RouteCapabilities> {
     // Auth cookies answer "likely signed in" without starting the view.
-    if (this.signedIn === null && (await this.session.hasSessionCookies(YTM_AUTH_COOKIES))) {
-      this.signedIn = true;
-    }
+    const cookie = accountCookie(await this.session.cookies().catch(() => new Map<string, string>()));
+    this.signedIn ??= cookie !== "";
     const signedIn = this.signedIn;
+    const accountId =
+      signedIn && cookie !== ""
+        ? createHash("sha256").update(`cadence-account-v1:youtube-music:${cookie}`).digest("hex").slice(0, 16)
+        : undefined;
     return this.baseCapabilities({
-      state: signedIn === true || (signedIn === null && this.session.alive) ? "ready" : "unauthenticated",
-      ...(signedIn === false
-        ? { stateDetail: "Not signed in to YouTube Music — open the sign-in view." }
-        : signedIn === null
-          ? { stateDetail: "Sign-in state unknown until the player view loads." }
-          : {}),
+      state: signedIn ? "ready" : "unauthenticated",
+      ...(signedIn ? {} : { stateDetail: this.signInProblem ?? "Search and play without an account, or sign in for your library." }),
+      canSignOut: signedIn,
+      ...(accountId ? { accountId } : {}),
+      ...(this.signingIn ? { signingIn: true } : {}),
+      ...(this.adPlaying ? { adPlaying: true } : {}),
       playback: {
         engine: "provider-engine",
         canPlay: true,
@@ -162,12 +230,13 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
     this.session.setAudioMuted(true);
     this.generation = lease.generationId;
     this.queueId = item.queueId;
+    this.unstarted = null;
+    this.setAdPlaying(false);
     const id = item.track.source.providerItemId;
     try {
-      await this.session.prepare();
+      await this.ensureView();
       if (lease.generationId !== this.generation) return;
       this.session.setAudioMuted(true);
-      await this.ensureController();
       if (this.signedIn === null) await this.refreshSignedIn();
       // The controller navigates through the site's SPA router; if that fails
       // it starts a full page load and we re-issue play on the new page.
@@ -196,8 +265,9 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
       if (lease.generationId !== this.generation) return;
       if (typeof result === "string") throw new Error("YouTube Music did not start the requested track");
       this.session.setAudioMuted(false);
-      this.emit({ kind: "started", generationId: lease.generationId, durationMs: item.track.durationMs });
-      // A pre-roll can already be playing when the start resolves.
+      // The page may be a new one since that was asked for.
+      this.tellListening();
+      this.unstarted = item.track;
       this.onPageEvent("playerState", result);
     } catch (e) {
       if (lease.generationId !== this.generation) return;
@@ -220,6 +290,8 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
   async stop(lease: PlaybackLease): Promise<void> {
     if (lease.generationId !== this.generation) return;
     this.generation = null;
+    this.unstarted = null;
+    this.setAdPlaying(false);
     this.session.setAudioMuted(true);
     // The coordinator's handoff counts on confirmed silence — propagate
     // failures instead of leaving a second source audible.
@@ -236,48 +308,157 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
     await this.session.eval(`window.__cadenceCtl.setVolume(${volume})`).catch(() => {});
   }
 
+  /** Send `fft` events while a song plays. Off, nothing is analysed and the player is left alone. */
+  async setSpectrum(enabled: boolean): Promise<void> {
+    this.listening = enabled;
+    this.tellListening();
+  }
+
+  private tellListening(): void {
+    if (!this.session.alive) return;
+    void this.session.eval(`window.__cadenceCtl?.listen(${this.listening})`).catch(() => {});
+  }
+
   async releaseIdle(): Promise<void> {
     // Keep the view — teardown costs a re-login risk; idle views are cheap.
   }
 
   async dispose(): Promise<void> {
     this.destroyed = true;
+    this.endSignIn();
     await this.session.dispose();
   }
 
-  /**
-   * Catalog search via InnerTube on the same account as playback: cookies
-   * come from the provider partition, and the catalog degrades to an
-   * anonymous client when none are stored yet. No view needed.
-   */
+  async catalog(req: CatalogRequest): Promise<CatalogPage> {
+    await this.signOutInFlight?.catch(() => {});
+    if (this.signedIn === null && (await this.hasAccount().catch(() => false))) {
+      // Publish the cookie-based account state before the network round-trip so the host
+      // and cache learn the account bucket right away instead of after the first page lands.
+      this.setSignedIn(true);
+    }
+    return this.catalogClient.query(req);
+  }
+
   async search(text: string): Promise<TrackRef[]> {
     const query = text.trim();
-    if (!query) return [];
-    this.catalogClient ??= new YouTubeMusicCatalog({
-      getCookieHeader: () => this.session.cookieHeader(),
+    return query ? this.catalogClient.searchTracks(query) : [];
+  }
+
+  /**
+   * Open Google's sign-in and return once it is up; `capabilitiesChanged`
+   * tells how it ended. A second click brings the open window forward.
+   */
+  async signIn(): Promise<void> {
+    if (this.signingIn) {
+      this.signInWindow?.show();
+      return;
+    }
+    this.signingIn = true;
+    this.signInProblem = null;
+    await this.signOutInFlight?.catch(() => {});
+    if (this.destroyed || !this.signingIn) return;
+    if (this.signedIn && (await this.hasAccount())) {
+      this.endSignIn();
+      this.emit({ kind: "capabilitiesChanged" });
+      return;
+    }
+    const opened: SignInWindow = this.session.openSignIn({
+      url: SIGN_IN_URL,
+      title: "Sign in to YouTube Music",
+      isDone: signInIsDone,
+      onDone: () => void this.finishSignIn(opened),
+      onClosed: () => {
+        if (this.signInWindow !== opened) return;
+        this.endSignIn();
+        this.emit({ kind: "capabilitiesChanged" });
+      },
     });
+    this.signInWindow = opened;
+    this.emit({ kind: "capabilitiesChanged" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await this.catalogClient.searchTracks(query);
-    } catch (e) {
-      throw new Error(`YouTube Music search failed: ${(e as Error).message}`);
+      await Promise.race([opened.loaded, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_IN_OPENS_MS)))]);
+      opened.show();
+    } catch {
+      if (this.signInWindow === opened) this.endSignIn();
+      this.emit({ kind: "capabilitiesChanged" });
+      throw new RouteError("Can't reach Google to sign in. Check your internet connection.", { retriable: true, code: "offline" });
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  /** Sign-in flow: prepare the view, then always reveal — even a failed
-   * controller install leaves the window for the user to authenticate in. */
-  async signIn(): Promise<void> {
-    this.signedIn = null;
-    try {
-      await this.prepare();
-    } finally {
-      this.session.reveal();
+  /** The window came back from Google: make sure YouTube Music knows the listener now. */
+  private async finishSignIn(window: SignInWindow): Promise<void> {
+    const known = await this.catalogClient.signedIn().catch(() => this.hasAccount());
+    if (this.signInWindow !== window || this.destroyed) return;
+    this.endSignIn();
+    if (known) {
+      this.viewIsStale = this.session.alive;
+      this.signedIn = true;
+    } else {
+      this.signInProblem = "YouTube Music didn't accept that sign-in. Try again.";
     }
+    this.emit({ kind: "capabilitiesChanged" });
+    // A song that is playing keeps its page; the next one starts on the new account's.
+    if (this.viewIsStale && this.generation === null) await this.ensureView().catch(() => {});
+  }
+
+  private endSignIn(): void {
+    const window = this.signInWindow;
+    this.signInWindow = null;
+    this.signingIn = false;
+    window?.close();
+  }
+
+  async signOut(): Promise<void> {
+    this.endSignIn();
+    this.signOutInFlight ??= this.doSignOut().finally(() => {
+      this.signOutInFlight = null;
+    });
+    return this.signOutInFlight;
+  }
+
+  private async doSignOut(): Promise<void> {
+    // The song can't outlive the page it plays in; the coordinator lets go of it.
+    this.session.reset();
+    const generationId = this.generation;
+    this.generation = null;
+    this.viewIsStale = false;
+    if (generationId !== null) this.emit({ kind: "stopped", generationId });
+    try {
+      await this.session.clearData();
+    } catch {
+      this.signedIn = null; // whatever is left decides
+      this.emit({ kind: "capabilitiesChanged" });
+      throw new RouteError("Couldn't sign out of YouTube Music. Try again.", { retriable: true });
+    }
+    this.signInProblem = null;
+    this.signedIn = false;
+    this.emit({ kind: "capabilitiesChanged" });
+  }
+
+  /** Without Premium, YouTube puts ads before songs. The song's clock stands
+   * still meanwhile, so the listener has to be told why. */
+  private setAdPlaying(playing: boolean): void {
+    if (this.adPlaying === playing) return;
+    this.adPlaying = playing;
+    this.emit({ kind: "capabilitiesChanged" });
   }
 
   private onPageEvent(name: string, data: unknown): void {
     if (this.destroyed) return;
     if (name === "viewGone") {
+      this.setAdPlaying(false);
       this.error("YouTube Music view crashed", true);
+      return;
+    }
+    if (name === "spectrum") {
+      const generationId = this.generation;
+      const frame = pageSpectrum(data, Date.now());
+      if (!frame || !this.listening || generationId === null) return;
+      if ((data as { generationId?: unknown }).generationId !== generationId) return;
+      this.emit({ kind: "fft", generationId, ...frame });
       return;
     }
     if (name !== "playerState") return;
@@ -289,6 +470,7 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
     }
     const { generationId } = s;
     if (generationId === null || generationId !== this.generation) return;
+    this.setAdPlaying(s.ad);
     if (s.state === "ended") {
       // The controller keeps reporting `ended` while it holds the site's
       // autoplay; the coordinator needs it once per track.
@@ -297,10 +479,22 @@ export class YouTubeMusicAdapter extends ProviderViewAdapter {
       this.emit({ kind: "ended", generationId, ...(this.queueId ? { queueId: this.queueId } : {}) });
       return;
     }
+    // A pre-roll can hold the player when the start resolves. The song starts after it, and only
+    // then does the page know how long it is; shelves and cards often don't say.
+    if (this.unstarted && !s.ad && s.state !== "buffering") {
+      const durationMs = this.unstarted.durationMs || s.durationMs;
+      this.unstarted = null;
+      this.emit({ kind: "started", generationId, durationMs });
+    }
+    const now = Date.now();
+    const atMs =
+      typeof s.sampledAtMs === "number" && Number.isFinite(s.sampledAtMs) && Math.abs(now - s.sampledAtMs) <= 1000
+        ? s.sampledAtMs
+        : now;
     this.emit({
       kind: "position",
       positionMs: s.positionMs,
-      atMs: Date.now(),
+      atMs,
       generationId,
     });
     this.emit({

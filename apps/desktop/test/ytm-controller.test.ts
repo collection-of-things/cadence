@@ -1,7 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { YTM_CONTROLLER_JS } from "../src/adapters/providers/inject/ytm-controller.js";
-import { accountKey } from "../src/adapters/providers/youtube-music-catalog.js";
+import { accountCookie } from "../src/adapters/providers/innertube.js";
 
 interface PlayerState {
   state: string;
@@ -281,11 +281,11 @@ describe("ytm-controller", () => {
   });
 });
 
-describe("youtube-music-catalog accountKey", () => {
-  it("keys on the Google account cookie, ignoring rotating cookies", () => {
-    expect(accountKey(undefined)).toBe("");
-    expect(accountKey("YSC=abc; VISITOR_INFO1_LIVE=x")).toBe("");
-    expect(accountKey("YSC=abc; SAPISID=acct1/xyz; PREF=f6")).toBe("acct1/xyz");
-    expect(accountKey("__Secure-3PAPISID=acct2; YSC=rotated")).toBe("acct2");
+describe("innertube accountCookie", () => {
+  it("names the Google account, ignoring rotating cookies", () => {
+    expect(accountCookie(new Map())).toBe("");
+    expect(accountCookie(new Map([["YSC", "abc"], ["VISITOR_INFO1_LIVE", "x"]]))).toBe("");
+    expect(accountCookie(new Map([["YSC", "abc"], ["SAPISID", "acct1/xyz"], ["PREF", "f6"]]))).toBe("acct1/xyz");
+    expect(accountCookie(new Map([["__Secure-3PAPISID", "acct2"], ["YSC", "rotated"]]))).toBe("acct2");
   });
 });

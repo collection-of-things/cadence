@@ -1,0 +1,51 @@
+[package]
+name = "cadence-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-protocol.workspace = true
+getrandom = "0.4.4"
+interprocess = "2.4.11"
+percent-encoding = "2.3"
+url = "2.5.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSImage", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSURL", "NSValue"] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-media-player = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "MPMediaItem",
+    "MPNowPlayingInfoCenter",
+    "MPRemoteCommand",
+    "MPRemoteCommandCenter",
+    "MPRemoteCommandEvent",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5.0"
+zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy", "service"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+souvlaki = { version = "0.9.3", default-features = false }
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

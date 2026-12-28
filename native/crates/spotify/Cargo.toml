@@ -1,0 +1,31 @@
+[package]
+name = "cadence-spotify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-protocol.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+# librespot 0.8.0. librespot-core, -audio, -metadata and -playback are vendored (see
+# vendor/README.md): they must share one librespot-core, and upstream's exits the host process on a
+# non-Premium account. -oauth and -protocol are the published crates.
+librespot-core = { path = "vendor/librespot-core", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-playback = { path = "vendor/librespot-playback", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-metadata = { path = "vendor/librespot-metadata", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-oauth = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-protocol = { version = "0.8.0", default-features = false }
+
+protobuf = "3"
+http = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

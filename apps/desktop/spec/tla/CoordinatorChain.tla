@@ -101,6 +101,18 @@ RunLink ==
                    /\ UNCHANGED <<links, rejected>>
     /\ UNCHANGED <<userEnqueued, intEnqueued>>
 
+\* While the head link waits for its adapter call, a queue or volume edit
+\* behind it is applied at once and leaves the line. (native/crates/
+\* coordinator only: in coordinator.ts every link waits its turn.)
+RunMeanwhile ==
+    /\ ~rejected
+    /\ ~wedged
+    /\ \E i \in 2..Len(links) :
+         /\ links[i].cmd > 0
+         /\ cmdState' = [cmdState EXCEPT ![links[i].cmd] = "ran"]
+         /\ links' = SubSeq(links, 1, i - 1) \o SubSeq(links, i + 1, Len(links))
+    /\ UNCHANGED <<rejected, userEnqueued, intEnqueued, wedged>>
+
 \* Terminal: everything enqueued has run and the queue is empty. A wedged
 \* head link is NOT terminal — it is a frozen chain, which the liveness
 \* property reports and which TLC reports as deadlock.
@@ -111,7 +123,7 @@ Done ==
     /\ intEnqueued = MaxInternal
     /\ UNCHANGED vars
 
-Next == EnqueueUser \/ EnqueueInternal \/ RunLink \/ Done
+Next == EnqueueUser \/ EnqueueInternal \/ RunLink \/ RunMeanwhile \/ Done
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(RunLink) /\ WF_vars(EnqueueUser)
 

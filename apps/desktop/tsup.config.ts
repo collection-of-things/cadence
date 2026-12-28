@@ -10,6 +10,7 @@ export default defineConfig({
     main: "src/main.ts",
     preload: "src/preload.ts",
     "provider-preload": "src/adapters/providers/provider-preload.ts",
+    sidecar: "src/sidecar/main.ts",
   },
   outDir: "dist",
   format: ["cjs"],

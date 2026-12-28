@@ -5,12 +5,10 @@
 
 mod common;
 
+use cadence_audio::decode::BitDepth;
 use cadence_audio::decode::PcmKind;
 use cadence_audio::engine::{Engine, EngineConfig, LoadParams, OutputCore, SourceSpec};
-use cadence_audio::sink::{
-    DeviceCaps, DeviceDesc, Negotiated, NullCaps, Sink, resolve_positions,
-};
-use cadence_audio::decode::BitDepth;
+use cadence_audio::sink::{resolve_positions, DeviceCaps, DeviceDesc, Negotiated, NullCaps, Sink};
 use common::{decode_all, fixtures_dir};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -110,7 +108,9 @@ fn assert_contains_bit_exact(dump_pcm: &[f32], reference: &[f32], label: &str) {
         .position(|s| *s != 0.0)
         .expect("dump is silent");
     let r_nz = reference.iter().position(|s| *s != 0.0).unwrap_or(0);
-    let align = d_nz.checked_sub(r_nz).expect("dump starts inside reference");
+    let align = d_nz
+        .checked_sub(r_nz)
+        .expect("dump starts inside reference");
     // everything before the anchor must be zeros
     assert!(
         dump_pcm[..d_nz].iter().all(|s| *s == 0.0),
@@ -165,7 +165,11 @@ fn render_is_bit_exact_when_device_accepts_source() {
 
         // The negotiated stream must run at the SOURCE rate, not the device
         // default — honest reporting via event.output.
-        let out_ok = wait_for(&events, |v| is_method(v, "event.output"), Duration::from_secs(5));
+        let out_ok = wait_for(
+            &events,
+            |v| is_method(v, "event.output"),
+            Duration::from_secs(5),
+        );
         assert!(out_ok, "{file}: no event.output");
         {
             let evs = events.lock().unwrap();
@@ -277,7 +281,10 @@ fn replaygain_scales_when_enabled() {
         .map(|(x, y)| (*x - *y * expected_gain).abs())
         .fold(0f32, f32::max);
     // f32 rounding only — must be far below audibility
-    assert!(max_dev < 1e-6, "rg-enabled deviates {max_dev} from gain-scaled reference");
+    assert!(
+        max_dev < 1e-6,
+        "rg-enabled deviates {max_dev} from gain-scaled reference"
+    );
 }
 
 /// A device that claims native support but fails to OPEN a stream at the
@@ -436,7 +443,11 @@ fn device_without_native_support_uses_default_rate() {
     let (engine, events) = make_engine_with_caps(dump.clone(), caps, 48000);
     load_file(&engine, &path, "q1", 1, None);
 
-    let out_ok = wait_for(&events, |v| is_method(v, "event.output"), Duration::from_secs(5));
+    let out_ok = wait_for(
+        &events,
+        |v| is_method(v, "event.output"),
+        Duration::from_secs(5),
+    );
     assert!(out_ok);
     {
         let evs = events.lock().unwrap();

@@ -61,7 +61,7 @@ class FakeWindow extends EventEmitter {
 }
 
 vi.mock("electron", () => ({
-  app: { on: (ev: string, cb: () => void) => appEvents.on(ev, cb) },
+  app: { on: (ev: string, cb: () => void) => appEvents.on(ev, cb), isHidden: () => false },
   BrowserWindow: FakeWindow,
   webContents: {},
   session: {

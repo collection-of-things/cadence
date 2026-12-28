@@ -71,7 +71,11 @@ pub fn run_stdio(engine: Arc<Engine>, emit: Arc<dyn Fn(Value) + Send + Sync>) ->
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
-                emit(respond_err(&Value::Null, -32700, &format!("parse error: {e}")));
+                emit(respond_err(
+                    &Value::Null,
+                    -32700,
+                    &format!("parse error: {e}"),
+                ));
                 continue;
             }
         };
@@ -80,7 +84,6 @@ pub fn run_stdio(engine: Arc<Engine>, emit: Arc<dyn Fn(Value) + Send + Sync>) ->
         let params = msg.get("params").cloned().unwrap_or(json!({}));
 
         match dispatch(&engine, method, &params) {
-
             Ok(result) => {
                 if !id.is_null() {
                     emit(respond(&id, result));
@@ -134,7 +137,9 @@ fn dispatch(engine: &Engine, method: &str, p: &Value) -> Result<Value> {
                         sample_rate_hz: rate as u32,
                         channels: ch as u32,
                         bit_depth: parse_bit_depth(
-                            source.get("bitDepth").context("pcm-stream missing bitDepth")?,
+                            source
+                                .get("bitDepth")
+                                .context("pcm-stream missing bitDepth")?,
                         )?,
                     }
                 }
@@ -144,7 +149,10 @@ fn dispatch(engine: &Engine, method: &str, p: &Value) -> Result<Value> {
                 queue_id: get_str(p, "queueId")?.to_string(),
                 generation_id: get_u64(p, "generationId")?,
                 source: src,
-                start_paused: p.get("startPaused").and_then(|v| v.as_bool()).unwrap_or(false),
+                start_paused: p
+                    .get("startPaused")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
                 position_ms: p.get("positionMs").and_then(|v| v.as_u64()).unwrap_or(0),
                 replay_gain_db: p.get("replayGainDb").and_then(|v| v.as_f64()),
             })
@@ -159,10 +167,7 @@ fn dispatch(engine: &Engine, method: &str, p: &Value) -> Result<Value> {
         "audio.play" => engine.play(get_u64(p, "generationId")?),
         "audio.pause" => engine.pause(get_u64(p, "generationId")?),
         "audio.stop" => engine.stop(get_u64(p, "generationId")?),
-        "audio.seek" => engine.seek(
-            get_u64(p, "generationId")?,
-            get_u64(p, "positionMs")?,
-        ),
+        "audio.seek" => engine.seek(get_u64(p, "generationId")?, get_u64(p, "positionMs")?),
         "audio.setVolume" => engine.set_volume(
             p.get("volume")
                 .and_then(|v| v.as_f64())

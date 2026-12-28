@@ -44,6 +44,7 @@ export class MockCadenceApi implements CadenceApi {
   private catalogAlbums: LibraryAlbum[];
   private listeners = new Set<(e: CoordinatorEvent) => void>();
   private scanListeners = new Set<(p: ScanProgress) => void>();
+  private spectrumListeners = new Set<(frame: Extract<CoordinatorEvent, { kind: 'fft' }>) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private generation = 1;
   /** `?cadence_mock=` value: worst, empty, offline, one, many. */
@@ -705,6 +706,16 @@ export class MockCadenceApi implements CadenceApi {
 
   /** Mock lyrics, word-timed: Apple tracks get the catalog's lyrics, other streaming tracks LRCLIB's. */
   lyrics = {
+    onSpectrum: (cb: (frame: Extract<CoordinatorEvent, { kind: 'fft' }>) => void) => {
+      this.spectrumListeners.add(cb);
+      return () => {
+        this.spectrumListeners.delete(cb);
+      };
+    },
+    /** Test seam: deliver a synthetic FFT frame to the live lyrics energy follower. */
+    emitSpectrum: (frame: Extract<CoordinatorEvent, { kind: 'fft' }>) => {
+      for (const cb of this.spectrumListeners) cb(clone(frame));
+    },
     find: async (request: LyricsRequest): Promise<LyricsResult | null> => {
       await new Promise((r) => setTimeout(r, 120));
       // Local files keep the "no lyrics" state, so its tools stay exercised.
@@ -929,6 +940,7 @@ export class MockCadenceApi implements CadenceApi {
           };
         }
         case 'addToLibrary':
+        case 'beats':
           return { sections: [] };
       }
     },

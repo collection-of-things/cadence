@@ -21,7 +21,9 @@ fn probe_all_fixtures() {
         ("gapless-b.flac", "flac", 44100, 3000),
     ];
     for (file, codec, rate, dur_ms) in cases {
-        let info = d.probe(&dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let info = d
+            .probe(&dir.join(file))
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(info.codec, codec, "{file} codec");
         assert_eq!(info.sample_rate_hz, rate, "{file} rate");
         assert!(
@@ -45,8 +47,7 @@ fn decode_every_fixture() {
     ];
     for (file, rate, dur_ms) in cases {
         let path = dir.join(file);
-        let (pcm, got_rate) = decode_all(&path, None)
-            .unwrap_or_else(|e| panic!("{file}: {e}"));
+        let (pcm, got_rate) = decode_all(&path, None).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(got_rate, rate, "{file} rate");
         let expected = (dur_ms * rate as u64 / 1000) as usize; // mono frames
         let got = pcm.len();

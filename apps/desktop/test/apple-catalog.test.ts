@@ -130,6 +130,25 @@ describe("ttmlToLrc", () => {
     ]);
   });
 
+  it("preserves word timing across x-bg parentheses, backing-only lines, and inline translations", () => {
+    const ttml = `<tt itunes:timing="Syllable"><body><div>
+      <p begin="1.0" end="4.0"><span begin="1.0" end="2.0">Hel</span><span begin="2.0" end="2.5">lo</span><span ttm:role="x-bg">(<span begin="2.6" end="3.1">yeah</span> <span begin="3.1" end="3.8">oh</span>)</span><span ttm:role="x-translation">Bonjour</span></p>
+      <p begin="4.5" end="6.0"><span ttm:role="x-bg" begin="4.5" end="6.0">(<span begin="4.5" end="5.2">ooh</span> <span begin="5.2" end="6.0">ah</span>)</span></p>
+    </div></body></tt>`;
+    const words = ttmlWordLines(parseTtmlLines(ttml));
+    expect(words).toBeDefined();
+    expect(words).toHaveLength(2);
+    expect(words![0]!.background).toEqual([
+      { text: "(yeah ", startMs: 2600, endMs: 3100 },
+      { text: "oh)", startMs: 3100, endMs: 3800 },
+    ]);
+    expect(words![1]!.words).toEqual([]);
+    expect(words![1]!.background).toEqual([
+      { text: "(ooh ", startMs: 4500, endMs: 5200 },
+      { text: "ah)", startMs: 5200, endMs: 6000 },
+    ]);
+  });
+
   it("gives no word timing to line-timed lyrics", () => {
     const ttml = `<tt><body><div><p begin="1.0" end="2.0">Line</p></div></body></tt>`;
     expect(ttmlWordLines(parseTtmlLines(ttml))).toBeUndefined();
@@ -277,6 +296,22 @@ describe("AppleMusicCatalog", () => {
     expect(calls.some((c) => c.path === "/v1/me/library/playlists/p.x/tracks")).toBe(true);
     expect(page.title).toBe("BALLIN");
     expect(page.sections[0]?.entries).toHaveLength(2);
+  });
+
+  it("returns an empty track list when Apple returns 404 for an empty library playlist's /tracks", async () => {
+    const amp: AmpCall = async (path) => {
+      if (path === "/v1/me/library/playlists/p.empty") {
+        return { data: [{ id: "p.empty", type: "library-playlists", attributes: { name: "Empty Mix" } }] };
+      }
+      if (path === "/v1/me/library/playlists/p.empty/tracks") {
+        throw new Error("Request failed with status code 404");
+      }
+      return { data: [] };
+    };
+    const catalog = new AppleMusicCatalog({ amp, storefront: async () => "us" });
+    const page = await catalog.query({ kind: "libraryDetail", collection: "playlists", id: "p.empty" });
+    expect(page.title).toBe("Empty Mix");
+    expect(page.sections[0]?.entries).toEqual([]);
   });
 
   it("groups library albums+songs under headings", async () => {

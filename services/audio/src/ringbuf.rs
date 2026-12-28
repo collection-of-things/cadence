@@ -12,7 +12,7 @@
 //! post-copy fence check.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Sample types storable in a ring slot (one 32-bit word each).
 pub trait RingWord: Copy {
@@ -73,6 +73,8 @@ struct Shared {
     done: AtomicBool,
     /// Consumer side dropped/aborted; producer should stop writing.
     abort: AtomicBool,
+    /// A producer parked on a ring nobody is draining, to be unparked.
+    sleeper: Mutex<Option<std::thread::Thread>>,
     /// Test hooks fired inside the consumer's race windows — after the
     /// atomic reads (pre-copy) and between the copy and the fence
     /// re-check (post-copy) — so tests land a clear()+write() inside the
@@ -81,6 +83,19 @@ struct Shared {
     pre_copy_hook: Option<Box<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     post_copy_hook: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Shared {
+    fn wake(&self) {
+        let sleeper = self
+            .sleeper
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(thread) = sleeper {
+            thread.unpark();
+        }
+    }
 }
 
 pub struct Producer<T> {
@@ -131,6 +146,7 @@ fn channel_hooked<T: RingWord>(
         gen: AtomicU32::new(0),
         done: AtomicBool::new(false),
         abort: AtomicBool::new(false),
+        sleeper: Mutex::new(None),
         #[cfg(test)]
         pre_copy_hook: pre_hook,
         #[cfg(test)]
@@ -159,7 +175,10 @@ impl<T: RingWord> Producer<T> {
         let head = head.max(fence);
         // saturating_sub on the -1 too: a stale head/fence read can
         // inflate occupancy past cap — don't wrap to usize::MAX.
-        self.s.cap.saturating_sub(tail.saturating_sub(head)).saturating_sub(1)
+        self.s
+            .cap
+            .saturating_sub(tail.saturating_sub(head))
+            .saturating_sub(1)
     }
 
     /// Non-blocking write; returns number of elements written (0..=data.len()).
@@ -189,18 +208,46 @@ impl<T: RingWord> Producer<T> {
         n
     }
 
-    /// Blocking write of the whole slice; sleeps briefly while full.
+    /// Blocking write of the whole slice.
     /// Returns false if the consumer aborted (track dropped).
+    ///
+    /// A paused or armed-but-waiting track leaves its ring full indefinitely, so the short
+    /// retries end after `PARK_AFTER` and the thread parks until [`Consumer::wake_producer`],
+    /// `abort` or the consumer's drop.
     pub fn write_all(&self, data: &[T]) -> bool {
+        const SHORTEST_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+        const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_millis(64);
+        const PARK_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+        let mut wait = SHORTEST_WAIT;
+        let mut waited = std::time::Duration::ZERO;
         let mut off = 0;
         while off < data.len() {
             if self.s.abort.load(Ordering::Acquire) {
                 return false;
             }
-            off += self.write(&data[off..]);
-            if off < data.len() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            let written = self.write(&data[off..]);
+            off += written;
+            if off >= data.len() {
+                break;
             }
+            if written > 0 {
+                waited = std::time::Duration::ZERO;
+            }
+            if waited < PARK_AFTER {
+                std::thread::sleep(wait);
+                waited += wait;
+                wait = (wait * 2).min(LONGEST_WAIT);
+                continue;
+            }
+            *self.s.sleeper.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(std::thread::current());
+            // Registered before this re-check, so a wake or abort that lands
+            // in between leaves the park token set and `park` returns at once.
+            if !self.s.abort.load(Ordering::Acquire) && self.free_space() == 0 {
+                std::thread::park();
+            }
+            waited = std::time::Duration::ZERO;
+            wait = SHORTEST_WAIT;
         }
         true
     }
@@ -339,15 +386,28 @@ impl<T: RingWord> Consumer<T> {
         self.s.done.load(Ordering::Acquire) && self.available() == 0
     }
 
+    /// What is queued, until the producer has finished.
+    pub fn coming_in(&self) -> Option<usize> {
+        (!self.s.done.load(Ordering::Acquire)).then(|| self.available())
+    }
+
     /// Ask the producer to stop (used when the track is dropped).
     pub fn abort(&self) {
         self.s.abort.store(true, Ordering::Release);
+        self.s.wake();
+    }
+
+    /// Unpark a producer that gave up polling a full ring. Call whenever
+    /// draining may resume.
+    pub fn wake_producer(&self) {
+        self.s.wake();
     }
 }
 
 impl<T> Drop for Consumer<T> {
     fn drop(&mut self) {
         self.s.abort.store(true, Ordering::Release);
+        self.s.wake();
     }
 }
 
@@ -605,5 +665,44 @@ mod tests {
         }
         t.join().unwrap();
         assert_eq!(seen, total);
+    }
+
+    fn parked(consumer: &Consumer<i32>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while consumer.s.sleeper.lock().unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "producer never parked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_producer_parked_on_a_full_ring_resumes_when_woken() {
+        let (producer, consumer) = channel::<i32>(8);
+        let writer = std::thread::spawn(move || producer.write_all(&[7; 12]));
+        parked(&consumer);
+        let mut out = [0i32; 8];
+        assert_eq!(consumer.read(&mut out), 7);
+        consumer.wake_producer();
+        assert!(writer.join().unwrap());
+        assert_eq!(consumer.read(&mut out), 5);
+    }
+
+    #[test]
+    fn abort_and_drop_release_a_parked_producer() {
+        for abort in [true, false] {
+            let (producer, consumer) = channel::<i32>(8);
+            let writer = std::thread::spawn(move || producer.write_all(&[7; 12]));
+            parked(&consumer);
+            if abort {
+                consumer.abort();
+                assert!(!writer.join().unwrap());
+            } else {
+                drop(consumer);
+                assert!(!writer.join().unwrap());
+            }
+        }
     }
 }

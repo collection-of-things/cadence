@@ -1,0 +1,79 @@
+# Cadence native (Rune) workspace. Separate from the root workspace so the Electron app's
+# `cargo build -p cadence-audio` never has to resolve or fetch Rune.
+[workspace]
+resolver = "3"
+members = ["app", "crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Every anomalyco/rune entry, patches included, stays on one rev. `hunspell` is left out on
+# purpose: it pulls the MPL-2.0 `spellbook` crate.
+rune = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2", default-features = false, features = ["accessibility", "dbus", "jpeg", "metal-backend", "png", "svg", "wayland-csd-frame", "webp", "x11", "native-file-dialog"] }
+
+async-trait = "0.1"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+log = "0.4"
+parking_lot = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+cadence-ambient = { path = "crates/ambient" }
+cadence-backend = { path = "crates/backend" }
+cadence-coordinator = { path = "crates/coordinator" }
+cadence-engine = { path = "crates/engine" }
+cadence-glass = { path = "crates/glass" }
+cadence-import = { path = "crates/import" }
+cadence-library = { path = "crates/library" }
+cadence-lyrics = { path = "crates/lyrics" }
+cadence-mock = { path = "crates/mock" }
+cadence-music-app = { path = "crates/music-app" }
+cadence-protocol = { path = "crates/protocol" }
+cadence-providers = { path = "crates/providers" }
+cadence-remote = { path = "crates/remote" }
+cadence-settings = { path = "crates/settings" }
+cadence-spotify = { path = "crates/spotify" }
+cadence-system = { path = "crates/system" }
+cadence-ui = { path = "crates/ui" }
+cadence-ui-catalog = { path = "crates/ui-catalog" }
+cadence-ui-library = { path = "crates/ui-library" }
+cadence-ui-lyrics = { path = "crates/ui-lyrics" }
+cadence-ui-player = { path = "crates/ui-player" }
+cadence-ui-settings = { path = "crates/ui-settings" }
+cadence-ui-shell = { path = "crates/ui-shell" }
+cadence-widgets = { path = "crates/widgets" }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "81a5ed2" }
+
+# Dependencies at opt-level 2, not 1: aarch64 rustc miscompiles a derived PartialEq at 1
+# (upstream Rune note). No debug info: the target directory has to stay small.
+[profile.dev]
+debug = 0
+codegen-units = 64
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
+
+# The app people get: a fifth smaller than `release`, as fast, and minutes slower to build.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

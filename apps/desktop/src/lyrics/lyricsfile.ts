@@ -129,7 +129,9 @@ export function parseLyricsfile(src: string): LyricLine[] | null {
     const row = rows[i]!;
     if (!row.trim() || /^\s*#/.test(row)) continue;
     if (!/^\s/.test(row) && !row.startsWith("- ")) {
-      inLines = /^lines:\s*$/.test(row);
+      inLines = /^lines:\s*(?:#.*)?$/.test(row);
+      line = undefined;
+      word = undefined;
       continue;
     }
     if (!inLines) continue;
@@ -158,20 +160,34 @@ export function parseLyricsfile(src: string): LyricLine[] | null {
       if (word) setField(word, key, value);
     } else {
       inWords = key === "words";
+      if (!inWords) word = undefined;
       setField(line, key, value);
     }
   }
 
   const out: LyricLine[] = [];
-  for (const l of lines) {
-    if (!l.text?.trim()) continue;
+  for (let li = 0; li < lines.length; li++) {
+    const l = lines[li]!;
+    const nextLineStart = lines[li + 1]?.startMs ?? lines[li + 1]?.words[0]?.startMs;
     const words: LyricWord[] = [];
     for (let i = 0; i < l.words.length; i++) {
       const w = l.words[i]!;
       if (w.text === undefined || w.startMs === undefined) return null;
-      const endMs = w.endMs ?? l.words[i + 1]?.startMs ?? l.endMs ?? w.startMs;
-      if (w.text) words.push({ text: w.text, startMs: w.startMs, endMs: Math.max(endMs, w.startMs) });
+      const endMs = w.endMs ?? l.words[i + 1]?.startMs ?? l.endMs ?? nextLineStart ?? w.startMs;
+      if (!w.text.trim()) {
+        const prev = words[words.length - 1];
+        if (prev && !/\s$/.test(prev.text)) prev.text += " ";
+        continue;
+      }
+      let text = w.text;
+      if (/^\s/.test(text)) {
+        const prev = words[words.length - 1];
+        if (prev && !/\s$/.test(prev.text)) prev.text += " ";
+        text = text.trimStart();
+      }
+      words.push({ text, startMs: w.startMs, endMs: Math.max(endMs, w.startMs) });
     }
+    if (!l.text?.trim() && !words.length) continue;
     if (!words.length) return null;
     out.push({
       startMs: l.startMs ?? words[0]!.startMs,

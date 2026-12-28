@@ -1,0 +1,2 @@
+# LevelDB's own logs are part of the fixture.
+!*.log

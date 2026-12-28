@@ -19,6 +19,10 @@ export interface MusicKitAudioConfig {
   /** Web Audio context rate; null keeps the browser default. */
   readonly contextRate: number | null;
   readonly lyricAudio?: boolean;
+  /** How far apart spectrum frames are. Without it they come every 50 ms and are only good for lyrics. */
+  readonly spectrumMs?: number | undefined;
+  /** How long the sound waits after it was analysed, so a frame is known before its sound is heard. */
+  readonly aheadMs?: number | undefined;
   readonly eqBands: readonly { freqHz: number; gainDb: number }[];
 }
 
@@ -39,10 +43,10 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   window.__cadenceCtlPromise = (async () => {
   try {
 
-  async function waitForMK(tries = 24) {
+  async function waitForMK(tries = 480) {
     for (let i = 0; i < tries; i++) {
       if (window.MusicKit) return window.MusicKit;
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 25));
     }
     return null;
   }
@@ -52,9 +56,9 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
 
   // Wait for the site itself to configure an instance (it may do so lazily).
   let mk = null;
-  for (let i = 0; i < 24 && !mk; i++) {
+  for (let i = 0; i < 480 && !mk; i++) {
     try { mk = MK.getInstance(); } catch (e) { /* not configured yet */ }
-    if (!mk) await new Promise(r => setTimeout(r, 500));
+    if (!mk) await new Promise(r => setTimeout(r, 25));
   }
   if (!mk) {
     // Fallback: reuse the developer token the page itself ships with.
@@ -93,6 +97,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   const initialVolume = Number(mk.volume);
   let outputVolume = Math.max(0, Math.min(1, Number.isFinite(initialVolume) ? initialVolume : 1)) * outputHeadroom;
   let seekGain = 1;
+  // Counts seeks: one that is no longer the latest ends at once.
   let seekSequence = 0;
   function applyOutputVolume() {
     const volume = outputVolume * seekGain;
@@ -118,18 +123,22 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   // used only for EQ, a requested context rate or live lyrics. Volume and the output
   // margin stay on mk.volume: Chromium applies the element's volume before
   // its audio enters the graph, so level is the same on either path.
-  //   element -> source -> input -> dry ------------------> trim -> destination
+  //   element -> source -> input -> dry ------------------> trim -> (ahead) -> destination
   //                              \-> peaking x N -> wet -/
+  // With aheadMs the sound then waits in a delay line. The spectrum is taken before it, so whoever
+  // draws on the beat knows of a drum before it is heard.
   const audioConfig = window.__cadenceAudioConfig || {};
   const configRate = Number(audioConfig.contextRate);
   const requestedRate = Number.isInteger(configRate) && configRate >= 8000 && configRate <= 384000
     ? configRate : null;
   const AudioCtor = window.AudioContext || window.webkitAudioContext || null;
   const EQ_RAMP_S = 0.03;
+  const spectrumMs = Number(audioConfig.spectrumMs) || 0;
+  const aheadMs = Math.max(0, Math.min(500, Number(audioConfig.aheadMs) || 0));
   const graph = {
     state: AudioCtor ? 'direct' : 'unsupported',
     error: null,
-    ctx: null, input: null, dry: null, trim: null,
+    ctx: null, input: null, dry: null, trim: null, aheadMs: 0,
     wet: null, filters: [], filterKey: '',
     element: null,
     sources: new WeakMap(),
@@ -268,21 +277,75 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     }
   }
 
+  // How long after leaving the element a sample is heard, in ms, while attached: the wait in the
+  // delay line, Web Audio's own buffer and the hardware's.
+  let lastOutputMs = 0;
+  function outputMs() {
+    const ctx = graph.ctx;
+    if (!ctx || graph.state !== 'attached') return 0;
+    if (ctx.state === 'running') {
+      const base = Number.isFinite(ctx.baseLatency) ? ctx.baseLatency : 0;
+      let out = Number.isFinite(ctx.outputLatency) ? ctx.outputLatency : 0;
+      if (out <= 0 && typeof ctx.getOutputTimestamp === 'function') {
+        try {
+          const ts = ctx.getOutputTimestamp();
+          if (ts && Number.isFinite(ts.contextTime) && ts.contextTime > 0 &&
+              Number.isFinite(ts.performanceTime) && ts.performanceTime > 0) {
+            const ageS = Math.max(0, (performance.now() - ts.performanceTime) / 1000);
+            const measured = ctx.currentTime - ts.contextTime - ageS;
+            if (Number.isFinite(measured) && measured > base && measured < 1.0) {
+              out = measured - base;
+            }
+          }
+        } catch (e) {}
+      }
+      lastOutputMs = Math.max(0, Math.min(1000, (base + out) * 1000)) + graph.aheadMs;
+    }
+    return lastOutputMs;
+  }
+  // For what is read off the playhead, less the ~20 ms a frame takes to reach the screen, so
+  // wired speakers stay crisp while USB DACs and Bluetooth are still compensated.
+  function webAudioLatencyMs() {
+    const ms = outputMs();
+    return graph.aheadMs + Math.max(0, Math.round(ms - graph.aheadMs) - 20);
+  }
+
+  // When the newest analysed sample is heard, on the wall clock. Sound is rendered in blocks of up
+  // to 23 ms and timers fire late, so "now" says little; the context counts its samples exactly.
+  // What the two clocks differ by hardly moves, and its average is steady to under a millisecond.
+  let clocksApartMs = null;
+  function newestHeardAt(ctx) {
+    const audioMs = ctx.currentTime * 1000;
+    const apart = Date.now() - audioMs;
+    clocksApartMs = clocksApartMs === null || Math.abs(apart - clocksApartMs) > 60
+      ? apart : clocksApartMs + (apart - clocksApartMs) * 0.05;
+    return audioMs + clocksApartMs + outputMs();
+  }
+
   // A read-only branch before EQ. Match the native graph's 48 logarithmic
   // bands. Only levels ever leave the player, never the audio samples.
   function observeMusic(ctx, input) {
     if (!audioConfig.lyricAudio || !ctx.createAnalyser) return;
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.3;
+    // 43 ms of music at any rate. A Mac that plays at 96 kHz would give half as much, and its kicks blur.
+    analyser.fftSize = 2048 * 2 ** Math.min(3, Math.max(0, Math.round(Math.log2(ctx.sampleRate / 48000))));
+    // Smoothing smears a drum's start over the frames after it.
+    analyser.smoothingTimeConstant = spectrumMs ? 0 : 0.3;
     const bins = new Float32Array(analyser.frequencyBinCount);
     const waveform = new Float32Array(analyser.fftSize);
     const edge = i => 20 * Math.pow(1000, i / 48) * analyser.fftSize / ctx.sampleRate;
     const ranges = Array.from({length: 48}, (_, i) => [Math.floor(edge(i)), Math.min(bins.length, Math.ceil(edge(i + 1)))]);
     input.connect(analyser);
+    // A drum's start shows some 4 ms later through the analyser's Blackman window than through the
+    // engine's Hann window, and what follows the beat is tuned to the engine.
+    const WINDOW_MS = 4;
+    let seenS = -1;
     const timer = setInterval(() => {
       if (changingQueue || mk.playbackState !== STATES.playing || !mk.nowPlayingItem ||
           graph.state !== 'attached' || ctx.state !== 'running') return;
+      // Each block of sound once: looking again before the next one shows nothing new.
+      if (spectrumMs && ctx.currentTime >= seenS && (ctx.currentTime - seenS) * 1000 < spectrumMs * 0.7) return;
+      seenS = ctx.currentTime;
       try {
         analyser.getFloatFrequencyData(bins);
         analyser.getFloatTimeDomainData(waveform);
@@ -293,12 +356,33 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
           for (let i = lo; i < hi; i++) if (bins[i] > db) db = bins[i];
           return Math.min(0, db);
         });
-        emit('spectrum', { playbackAttempt, nowPlayingId: String(mk.nowPlayingItem.id), bands, peak });
+        emit('spectrum', {
+          playbackAttempt,
+          nowPlayingId: String(mk.nowPlayingItem.id),
+          bands,
+          peak,
+          atMs: spectrumMs ? newestHeardAt(ctx) - WINDOW_MS : Date.now() + webAudioLatencyMs(),
+        });
       } catch (e) {
         clearInterval(timer);
         input.disconnect(analyser);
       }
-    }, 50);
+    }, spectrumMs ? 8 : 50);
+  }
+
+  /** Holds the sound back by about aheadMs. */
+  function delayLine(ctx) {
+    // A whole number of samples as the delay reads it, or it would blend neighbours and dull the top.
+    const want = Math.round(aheadMs * ctx.sampleRate / 1000);
+    let frames = want, off = Infinity;
+    for (let n = want; n < want + 128; n++) {
+      const miss = Math.abs(Math.fround(n / ctx.sampleRate) * ctx.sampleRate - n);
+      if (miss < off) { off = miss; frames = n; }
+    }
+    const ahead = ctx.createDelay(1);
+    ahead.delayTime.value = frames / ctx.sampleRate;
+    graph.aheadMs = frames / ctx.sampleRate * 1000;
+    return ahead;
   }
 
   function ensureContext() {
@@ -313,7 +397,8 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       // The whole path reaches the destination before any element is routed in.
       input.connect(dry);
       dry.connect(trim);
-      trim.connect(ctx.destination);
+      if (aheadMs) trim.connect(delayLine(ctx)).connect(ctx.destination);
+      else trim.connect(ctx.destination);
       Object.assign(graph, { ctx, input, dry, trim });
     } catch (e) {
       try { ctx.close(); } catch (e2) {}
@@ -370,7 +455,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       try { source.connect(graph.input); }
       catch (e) {
         // The element now only sounds through Web Audio; never leave it unconnected.
-        try { source.connect(graph.ctx.destination); } catch (e2) {}
+        try { source.connect(graph.ctx.destination); graph.aheadMs = 0; } catch (e2) {}
         reportGraphError('Apple Music EQ could not be connected: ' + (e && e.message || e));
         return;
       }
@@ -495,6 +580,10 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   let appended = null;
   let changingQueue = false;
   let playbackAttempt = 0;
+  // Counts starts and stops: a start that is no longer the latest gives up at its next step.
+  let startSequence = 0;
+  // The sequence of the last stop. While it is the newest, nothing has been chosen since.
+  let stopSequence = 0;
   let lastPlaying = null;
   let fullTailSince = null;
 
@@ -503,6 +592,12 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     lastPlaying = null;
     fullTailSince = null;
     changingQueue = true;
+  }
+
+  /** Claims the player for one start. The returned check throws once it was stopped or overtaken. */
+  function claimStart() {
+    const mine = ++startSequence;
+    return () => { if (mine !== startSequence) throw new Error('This start was stopped.'); };
   }
 
   function queueInfo() {
@@ -567,10 +662,11 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     const stop = () => { startWatchers.delete(watcher); clearTimeout(expiry); };
     const expiry = setTimeout(stop, START_WATCH_MAX_MS);
     startWatchers.add(watcher);
-    const confirm = async (isTarget) => {
+    const confirm = async (isTarget, checkClaim) => {
       try {
         const deadline = Date.now() + START_CONFIRM_MS;
         while (Date.now() < deadline) {
+          checkClaim();
           if (fail) throw new Error(mediaErrorMessage(fail));
           if (mk.playbackState === STATES.playing && mk.currentPlaybackDuration > 0 && isTarget()) return;
           await new Promise(r => setTimeout(r, 100));
@@ -588,7 +684,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
    * the start was awaited wins over the start's own generic rejection.
    * isTarget: the requested item is the one playing (a skip must not be
    * confirmed by the previous item still sounding). */
-  async function confirmStart(begin, isTarget = () => true) {
+  async function confirmStart(begin, checkClaim, isTarget = () => true) {
     const began = Date.now();
     const start = watchStart();
     try { await begin(); }
@@ -602,16 +698,79 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     }
     applyOutputVolume();
     ensureGraph();
-    await start.confirm(isTarget);
+    try {
+      await start.confirm(isTarget, checkClaim);
+    } catch (e) {
+      // The stop paused a player that had not begun yet. A newer start owns the player instead.
+      if (e && e.message === 'This start was stopped.' && stopSequence === startSequence) {
+        try { await mk.pause(); } catch (_) {}
+      }
+      throw e;
+    }
+  }
+
+  // --- seeking -----------------------------------------------------------
+  // MusicKit answers a seek once the new place is buffered, and now and then never: a seek that
+  // meets a buffer at work can get lost, and a place past the last buffered sample is waited for
+  // without end. So a seek is over when the player stands at the new place, answer or not.
+  const SEEK_ANSWER_MS = 400;
+  // Long enough for a slow line, as asking again starts the download over.
+  const SEEK_AGAIN_MS = 2500;
+  // Under every caller's deadline.
+  const SEEK_GIVE_UP_MS = 7500;
+  // A song's sound ends a little before its stated length.
+  const SEEK_TAIL_S = 0.4;
+  const SEEK_FAILED = 'Couldn’t get to that part of the song.';
+
+  /** The player has sound at that place, or has played on from it. */
+  function standsAt(seconds, sinceMs) {
+    const element = findElement();
+    if (element ? element.seeking || element.readyState < 2
+      : mk.playbackState !== STATES.playing && mk.playbackState !== STATES.paused) return false;
+    const past = mk.currentPlaybackTime - seconds;
+    return past > -0.3 && past < 0.3 + sinceMs / 1000;
+  }
+
+  /** Moves the playhead. True once it is there, false as soon as wanted() no longer holds. */
+  async function moveTo(seconds, wanted) {
+    const length = mk.currentPlaybackDuration;
+    const to = length > 0 ? Math.max(0, Math.min(seconds, length - SEEK_TAIL_S)) : seconds;
+    const began = Date.now();
+    let reply = null;
+    const ask = () => {
+      const mine = reply = { said: false, error: null, settled: null };
+      mine.settled = Promise.resolve().then(() => mk.seekToTime(to))
+        .catch((e) => { mine.error = e || new Error(SEEK_FAILED); }).then(() => { mine.said = true; });
+    };
+    ask();
+    let asked = 1;
+    for (;;) {
+      await Promise.race([reply.settled, new Promise(r => setTimeout(r, 50))]);
+      if (!wanted()) return false;
+      if (reply.error) throw reply.error;
+      const waited = Date.now() - began;
+      if (reply.said || (waited > SEEK_ANSWER_MS && standsAt(to, waited))) { heardFromMs = to * 1000; return true; }
+      if (waited > SEEK_GIVE_UP_MS) throw new Error(SEEK_FAILED);
+      if (asked === 1 && waited > SEEK_AGAIN_MS) { asked++; ask(); }
+    }
+  }
+
+  /** Reports where the song is, and once more when that place is heard: until then it stands still. */
+  function postFromHere() {
+    const state = post(true);
+    if (graph.aheadMs) setTimeout(() => post(true), webAudioLatencyMs());
+    return state;
   }
 
   async function setQueueAndPlay(spec, positionMs, attempt) {
     beginQueueChange(attempt);
+    const checkClaim = claimStart();
     try {
       // Stop the old stream immediately, before any asynchronous account or
       // queue work. Loading the replacement must never replay its old tail.
       await mk.pause();
       await configurePlayback(spec.type !== 'station');
+      checkClaim();
       const arg = itemSpecToQueueArg(spec);
       appended = null;
       if (spec.type === 'station') {
@@ -632,19 +791,26 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       if (typeof mk.autoplayEnabled !== 'undefined') mk.autoplayEnabled = false;
       applyOutputVolume();
       await readyGraph();
-      await confirmStart(() => mk.play(), () => spec.type !== 'song' ||
+      checkClaim();
+      await confirmStart(() => mk.play(), checkClaim, () => spec.type !== 'song' ||
         String(mk.nowPlayingItem && mk.nowPlayingItem.id) === String(spec.id));
       // Seek after loading the stream, including zero. Seeking before play
       // can target the previous item; skipping zero retains its old position.
+      checkClaim();
       const targetSeconds = Math.max(0, positionMs || 0) / 1000;
       if (spec.type !== 'station' && (targetSeconds > 0 || mk.currentPlaybackTime > 0)) {
-        await mk.seekToTime(anonymousPreview && mk.currentPlaybackDuration > 0
-          ? Math.min(targetSeconds, mk.currentPlaybackDuration) : targetSeconds);
+        const mine = startSequence;
+        try { await moveTo(targetSeconds, () => mine === startSequence); }
+        catch (e) {
+          // It plays, only not from there. That is worth a word, not the song.
+          emit('error', { message: String(e && e.message || e) });
+        }
+        checkClaim();
       }
     } finally {
       changingQueue = false;
     }
-    return post(true);
+    return postFromHere();
   }
 
   async function appendSpec(spec) {
@@ -669,6 +835,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
 
   let last = '';
   let previewError = '';
+  let heardFromMs = 0;
   function post(force) {
     const item = mk.nowPlayingItem;
     const st = mk.playbackState;
@@ -681,7 +848,12 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     // MusicKit's clock is coarse. The media element's is exact; trust it
     // while it agrees with MusicKit, so a reused element can't mislead.
     const elementMs = element && Number.isFinite(element.currentTime) ? Math.round(element.currentTime * 1000) : NaN;
-    const clockMs = elementMs > 0 && Math.abs(elementMs - posMs) < 1500 ? elementMs : posMs;
+    const rawClockMs = elementMs > 0 && Math.abs(elementMs - posMs) < 1500 ? elementMs : posMs;
+    // What is heard trails the element. It catches up once the element stands still, and after a
+    // seek or a pause it starts from there, not from sound that never was.
+    if (st !== STATES.playing || rawClockMs < heardFromMs) heardFromMs = rawClockMs;
+    const latencyMs = rawClockMs > 0 ? webAudioLatencyMs() : 0;
+    const clockMs = Math.max(0, heardFromMs, rawClockMs - latencyMs);
     const preview = mk.previewOnly === true || /\/preview(?:[./]|$)/i.test(element?.currentSrc || '');
     const clipped = !changingQueue && !anonymousPreview && preview && catalogDuration > 0 && streamDuration > 0 &&
       streamDuration + 2000 < catalogDuration &&
@@ -767,6 +939,18 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     // --- introspection ---
     storefront,
     isAuthorized() { try { return !!mk.isAuthorized; } catch (e) { return false; } },
+    authCredentials() {
+      try {
+        return {
+          developerToken: typeof mk.developerToken === 'string' && mk.developerToken ? mk.developerToken : null,
+          userToken: typeof mk.musicUserToken === 'string' && mk.musicUserToken ? mk.musicUserToken : null,
+          storefrontId: typeof mk.storefrontId === 'string' && mk.storefrontId ? mk.storefrontId : null,
+          isAuthorized: !!mk.isAuthorized,
+        };
+      } catch (e) {
+        return { developerToken: null, userToken: null, storefrontId: null, isAuthorized: false };
+      }
+    },
     state() { post(true); return true; },
     // --- data ---
     amp,
@@ -779,12 +963,14 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
         return setQueueAndPlay(spec, 0, attempt);
       }
       beginQueueChange(attempt);
+      const checkClaim = claimStart();
       try {
         await configurePlayback(spec.type !== 'station');
+        checkClaim();
         const from = qi.position;
         // The queue slot moves before the stream does: confirm the requested
         // item itself is the one now playing.
-        await confirmStart(() => mk.skipToNextItem(), () =>
+        await confirmStart(() => mk.skipToNextItem(), checkClaim, () =>
           queueInfo().position > from && String(mk.nowPlayingItem && mk.nowPlayingItem.id) === expectedId);
       } finally {
         changingQueue = false;
@@ -794,25 +980,28 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
       return post(true);
     },
     async pause() { await mk.pause(); post(true); return true; },
+    /** Silence, and make a start that is still loading give up instead of finishing. */
+    async stop() { stopSequence = ++startSequence; await mk.pause(); post(true); return true; },
     async resume() {
       if (!anonymousPreview) await configurePlayback(false);
       applyOutputVolume();
       await readyGraph();
-      await confirmStart(() => mk.play());
-      post(true);
+      await confirmStart(() => mk.play(), claimStart());
+      postFromHere();
       return true;
     },
     async seek(ms) {
       fullTailSince = null;
       lastPlaying = null;
       const sequence = ++seekSequence;
+      const start = startSequence;
       const fading = mk.playbackState === STATES.playing || seekGain < 1;
       if (fading && seekGain > 0) await fadeSeek(seekGain, 0, sequence);
       try {
-        const seconds = ms / 1000;
-        await mk.seekToTime(anonymousPreview && mk.currentPlaybackDuration > 0
-          ? Math.min(seconds, mk.currentPlaybackDuration) : seconds);
-        post(true);
+        // Once another song is chosen, the place was one in the song before.
+        const wanted = () => sequence === seekSequence && start === startSequence;
+        if (!wanted() || !await moveTo(ms / 1000, wanted)) return false;
+        postFromHere();
         return true;
       } finally {
         if (fading && sequence === seekSequence) {
@@ -877,9 +1066,9 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
   };
   ensureGraph();
   post(true);
-  // Keep reporting playback and terminal states on every tick so the adapter
-  // can detect the end of a track even if MusicKit doesn't dispatch an event.
-  // While idle or paused report every fourth tick, but still enforce volume.
+  // Keep reporting playback at 4 Hz while playing so the lyric playhead locks
+  // quickly onto the hardware audio clock instead of waiting on 1 Hz MusicKit ticks.
+  // While idle or paused report every fourth tick (~1 s), while still enforcing volume.
   let idleTicks = 0;
   setInterval(() => {
     applyOutputVolume();
@@ -889,7 +1078,7 @@ export const MUSICKIT_CONTROLLER_JS = String.raw`
     if (idle && ++idleTicks % 4 !== 0) return;
     watchGraph();
     post(true);
-  }, 750);
+  }, 250);
   return true;
   } finally {
     // A failed install must not poison later retries (navigations re-inject).

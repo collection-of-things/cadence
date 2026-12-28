@@ -1,0 +1,15 @@
+[package]
+name = "cadence-ui-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-protocol.workspace = true
+cadence-ui.workspace = true
+cadence-widgets.workspace = true
+log.workspace = true
+rune.workspace = true
+
+[dev-dependencies]
+cadence-mock.workspace = true

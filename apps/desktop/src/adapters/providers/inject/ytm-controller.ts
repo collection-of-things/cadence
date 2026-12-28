@@ -40,6 +40,7 @@ export const YTM_CONTROLLER_JS = String.raw`
   let endedEmitted = false;
   const playingVideos = new WeakMap();
   let lastGood = { positionMs: 0, durationMs: 0 };
+  let holdPlace = false;   // from an ad until the song after it can play
   let lastKey = '';
 
   function currentId() {
@@ -66,9 +67,12 @@ export const YTM_CONTROLLER_JS = String.raw`
     else if (endedEmitted) state = 'ended';
     else if (v.readyState < 3 && !v.paused) state = 'buffering';
     else if (!v.paused) state = 'playing';
+    // After an ad the song is at 0 for a moment, before the site takes it to its place.
+    if (ad) holdPlace = true;
+    else if (v.readyState >= 3) holdPlace = false;
     if (!ad && !endedEmitted) {
       lastGood = {
-        positionMs: Math.round(v.currentTime * 1000),
+        positionMs: holdPlace ? lastGood.positionMs : Math.round(v.currentTime * 1000),
         durationMs: Number.isFinite(v.duration) ? Math.round(v.duration * 1000) : 0,
       };
     }
@@ -131,6 +135,7 @@ export const YTM_CONTROLLER_JS = String.raw`
     enforceHold();
     const s = readState();
     const key = s.state + '|' + s.videoId + '|' + s.ad + '|' + s.positionMs + '|' + s.durationMs + '|' + s.title;
+    s.sampledAtMs = Date.now();
     if (force || key !== lastKey) {
       lastKey = key;
       emit('playerState', s);
@@ -138,9 +143,72 @@ export const YTM_CONTROLLER_JS = String.raw`
   }
 
   function seekTo(ms) {
+    // The site takes the song there once the ad is over. Until then this is the song's place.
+    if (isAd() || holdPlace) lastGood.positionMs = ms;
     const p = player();
     if (p && typeof p.seekTo === 'function') p.seekTo(ms / 1000, true);
     else { const v = video(); if (v && Number.isFinite(v.duration)) v.currentTime = ms / 1000; }
+  }
+
+  // What the song sounds like, for whoever draws it. captureStream copies the element's audio and
+  // leaves its own way to the speakers alone. Nothing here exists until someone listens, and a
+  // failure only means that nothing is drawn.
+  let earTimer = null;
+  let ear = null;
+  let ctx = null;
+  let deafTo = null; // a source that can't be copied, as with some protected songs
+  function closeEar() {
+    if (!ear) return;
+    for (const track of ear.stream.getTracks()) track.stop();
+    ear.source.disconnect();
+    ear = null;
+  }
+  function openEar(v) {
+    const stream = v.captureStream();
+    // Only the sound is wanted, and copying pictures costs.
+    for (const track of stream.getVideoTracks()) track.stop();
+    const [audio] = stream.getAudioTracks();
+    if (!audio) { for (const track of stream.getTracks()) track.stop(); return null; }
+    if (!ctx) ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    // 43 ms of music at any rate. A Mac that plays at 96 kHz would give half as much, and its kicks blur.
+    analyser.fftSize = 2048 * 2 ** Math.min(3, Math.max(0, Math.round(Math.log2(ctx.sampleRate / 48000))));
+    analyser.smoothingTimeConstant = 0.3;
+    const source = ctx.createMediaStreamSource(new MediaStream([audio]));
+    source.connect(analyser);
+    const edge = i => 20 * Math.pow(1000, i / 48) * analyser.fftSize / ctx.sampleRate;
+    const bins = new Float32Array(analyser.frequencyBinCount);
+    return {
+      v, src: v.currentSrc, stream, audio, source, analyser, bins,
+      waveform: new Float32Array(analyser.fftSize),
+      ranges: Array.from({ length: 48 }, (_, i) => [Math.floor(edge(i)), Math.min(bins.length, Math.ceil(edge(i + 1)))]),
+    };
+  }
+  function hear() {
+    const v = video();
+    if (ear && (ear.v !== v || ear.src !== v.currentSrc || ear.audio.readyState === 'ended')) closeEar();
+    if (!v || v.paused || v.readyState < 3 || isAd() || holdPlace || switching || endedEmitted || generationId === null) return;
+    if (!ear) {
+      if (deafTo === v.currentSrc) return;
+      try { ear = openEar(v); } catch (e) { deafTo = v.currentSrc; }
+      if (!ear) return;
+    }
+    if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return; }
+    const { analyser, bins, waveform, ranges } = ear;
+    analyser.getFloatFrequencyData(bins);
+    analyser.getFloatTimeDomainData(waveform);
+    let peak = 0;
+    for (const sample of waveform) peak = Math.max(peak, Math.abs(sample));
+    const bands = ranges.map(([lo, hi]) => {
+      let db = -100;
+      for (let i = lo; i < hi; i++) if (bins[i] > db) db = bins[i];
+      return Math.min(0, db);
+    });
+    // The copy is taken before the device's own delay, which both ways to it share. A media element
+    // also fills a longer buffer than this context does, by about this much.
+    const PLAYER_BUFFER_MS = 42;
+    const delayMs = PLAYER_BUFFER_MS + Math.min(1000, (ctx.outputLatency || ctx.baseLatency || 0) * 1000);
+    emit('spectrum', { generationId, bands, peak, atMs: Date.now() + delayMs });
   }
 
   // Media events don't bubble; a capturing listener on document also covers a
@@ -158,7 +226,7 @@ export const YTM_CONTROLLER_JS = String.raw`
     try { p.addEventListener('onStateChange', (st) => { if (p === player() && st === 0 && currentId() === expected) markEnded(); }); } catch (e) {}
   }
   // Position heartbeat; cheap when nothing changed (dedupe key).
-  setInterval(() => { hookPlayer(); postState(false); }, 1000);
+  setInterval(() => { hookPlayer(); postState(false); }, 500);
 
   const ctl = {
     bootId,
@@ -169,7 +237,7 @@ export const YTM_CONTROLLER_JS = String.raw`
       expected = videoId;
       holdAfterEnd = false;
       endedEmitted = false;
-      lastGood = { positionMs: 0, durationMs: 0 };
+      lastGood = { positionMs: positionMs || 0, durationMs: 0 };
       if (currentId() !== videoId) {
         const app = document.querySelector('ytmusic-app');
         let ok = false;
@@ -232,6 +300,17 @@ export const YTM_CONTROLLER_JS = String.raw`
     next() { const b = playerBar()?.querySelector('.next-button, tp-yt-paper-icon-button[title*="Next"]'); if (b) b.click(); postState(true); return !!b; },
     previous() { const b = playerBar()?.querySelector('.previous-button, tp-yt-paper-icon-button[title*="Previous"]'); if (b) b.click(); postState(true); return !!b; },
     setVolume(x) { const v = video(); if (v) v.volume = Math.max(0, Math.min(1, x)); return true; },
+    listen(on) {
+      if (on === (earTimer !== null)) return true;
+      if (on) { earTimer = setInterval(hear, 25); return true; }
+      clearInterval(earTimer);
+      earTimer = null;
+      closeEar();
+      if (ctx) ctx.close().catch(() => {});
+      ctx = null;
+      deafTo = null;
+      return true;
+    },
     // true/false from the page config; null while the page hasn't said.
     isSignedIn() {
       const v = window.ytcfg && typeof window.ytcfg.get === 'function' ? window.ytcfg.get('LOGGED_IN') : undefined;

@@ -15,5 +15,9 @@ export function resolveApi(): CadenceApi {
     // Mock data would hide a preload failure in the real Cadence window.
     throw new Error('preload bridge unavailable (window.cadence missing)');
   }
-  return new MockCadenceApi();
+  const mock = new MockCadenceApi();
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __cadenceMockApi?: MockCadenceApi }).__cadenceMockApi = mock;
+  }
+  return mock;
 }

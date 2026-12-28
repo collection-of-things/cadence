@@ -1,0 +1,21 @@
+[package]
+name = "cadence-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-glass.workspace = true
+cadence-protocol.workspace = true
+cadence-ui.workspace = true
+rune.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+# Already in the app through Rune; rounds as Chromium's decoder does, which `image` does not.
+jpeg-decoder = { version = "0.3", default-features = false }
+# As the library's; `image` takes ten times as long to resize.
+fast_image_resize = { version = "6.2.0", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+cadence-mock.workspace = true

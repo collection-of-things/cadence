@@ -36,6 +36,7 @@ import { registerIpcHandlers } from "./ipc.js";
 import { IpcChannels as C } from "./ipc-channels.js";
 import { LyricsService } from "./lyrics/lyrics-service.js";
 import { registerMediaKeys } from "./media-keys.js";
+import { activateNativeInstance } from "./native-instance.js";
 import { wireQuitGuard } from "./quit-guard.js";
 import { RemoteDevices } from "./remote/remote-devices.js";
 import { RemoteService } from "./remote/remote-service.js";
@@ -119,7 +120,7 @@ function supportsAcrylic(): boolean {
   return process.platform === "win32" && Number(process.getSystemVersion().split(".")[2]) >= 22621;
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(background = false): BrowserWindow {
   // Acrylic follows the app theme; without this a light-mode PC gets pale glass.
   nativeTheme.themeSource = "dark";
   const win = new BrowserWindow({
@@ -127,6 +128,7 @@ function createWindow(): BrowserWindow {
     height: 800,
     minWidth: 720,
     minHeight: 480,
+    ...(background ? { show: false } : {}),
     title: "Cadence",
     icon: join(iconDir, "icon.png"),
     // The side panels show this through their translucent surface.
@@ -192,11 +194,20 @@ async function main(): Promise<void> {
     app.quit();
     return;
   }
+  if (await activateNativeInstance(app.getPath("userData"))) {
+    app.quit();
+    return;
+  }
+  const silentMode = process.env.CADENCE_SILENT === "1";
+  const backgroundMode = process.env.CADENCE_BACKGROUND === "1" && !app.isPackaged;
   // A provider can veto unloading while audio is playing. Override that
   // veto during app quit so hidden playback windows cannot block shutdown.
   let quitting = false;
   app.on("before-quit", () => { quitting = true; });
   app.on("web-contents-created", (_event, contents) => {
+    if (silentMode) {
+      contents.setAudioMuted(true);
+    }
     contents.on("will-prevent-unload", (event) => {
       if (quitting) event.preventDefault();
     });
@@ -211,7 +222,11 @@ async function main(): Promise<void> {
   });
 
   await app.whenReady();
-  app.dock?.setIcon(join(iconDir, "icon.png"));
+  if (backgroundMode) {
+    app.dock?.hide();
+  } else {
+    app.dock?.setIcon(join(iconDir, "icon.png"));
+  }
 
   // Castlabs ECS: wait for the Widevine CDM component install before any
   // window can play protected media. Stock Electron has no `components` —
@@ -466,18 +481,26 @@ async function main(): Promise<void> {
     },
   });
   // Media keys follow playback: while a phone owns it, they drive the phone.
-  const unregisterKeys = registerMediaKeys({
-    getSnapshot: () => coordinator.getSnapshot(),
-    isPlaying: () => remote.status().activeOutput?.playing ?? coordinator.getSnapshot().status === "playing",
-    handleCommand: async (cmd) => {
-      if (remote.routeCommand(cmd)) return;
-      await coordinator.handleCommand(cmd);
-    },
-  });
+  // Silent verification runs leave the user's global media keys untouched.
+  const unregisterKeys = silentMode
+    ? () => {}
+    : registerMediaKeys({
+        getSnapshot: () => coordinator.getSnapshot(),
+        isPlaying: () => remote.status().activeOutput?.playing ?? coordinator.getSnapshot().status === "playing",
+        handleCommand: async (cmd) => {
+          if (remote.routeCommand(cmd)) return;
+          await coordinator.handleCommand(cmd);
+        },
+      });
 
   // A window-manager close is a quit: playback must not outlive the window.
   let tray: Tray | null = null;
-  const win = createWindow();
+  const win = createWindow(backgroundMode);
+  if (backgroundMode) {
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed()) win.showInactive();
+    });
+  }
   const { requestQuit } = wireQuitGuard({
     onBeforeQuit: (cb) => app.on("before-quit", cb),
     onWindowClose: (cb) => win.on("close", cb),

@@ -1,0 +1,19 @@
+[package]
+name = "cadence-ui-lyrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-glass.workspace = true
+cadence-ambient.workspace = true
+cadence-lyrics.workspace = true
+cadence-protocol.workspace = true
+cadence-ui.workspace = true
+cadence-ui-player.workspace = true
+cadence-widgets.workspace = true
+rune.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+cadence-mock.workspace = true

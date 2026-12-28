@@ -7,7 +7,7 @@ mod common;
 use cadence_audio::decode::PcmKind;
 use cadence_audio::engine::{Engine, EngineConfig, LoadParams, SourceSpec};
 use cadence_audio::resample::StreamingResampler;
-use cadence_audio::sink::{DeviceCaps, Negotiated, NullCaps, resolve_positions};
+use cadence_audio::sink::{resolve_positions, DeviceCaps, Negotiated, NullCaps};
 use common::{decode_all, fixtures_dir, longest_zero_run};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -80,7 +80,10 @@ fn assert_gapless_pair(successor: &str) {
     let dir = fixtures_dir();
     let a = dir.join("gapless-a.flac");
     let b = dir.join(successor);
-    let dump = std::env::temp_dir().join(format!("cadence-gapless-{}-{successor}.f32le", std::process::id()));
+    let dump = std::env::temp_dir().join(format!(
+        "cadence-gapless-{}-{successor}.f32le",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&dump);
 
     let rate = 44100u32;
@@ -96,17 +99,12 @@ fn assert_gapless_pair(successor: &str) {
             replay_gain_db: None,
         })
         .unwrap();
-    engine
-        .prefetch("qb", b.to_str().unwrap(), 7, None)
-        .unwrap();
+    engine.prefetch("qb", b.to_str().unwrap(), 7, None).unwrap();
 
     // Wait for qb's final end (trackEnded for queueId qb).
     let ended_b = wait_for(
         &events,
-        |v| {
-            is_method(v, "event.trackEnded")
-                && v["params"]["queueId"].as_str() == Some("qb")
-        },
+        |v| is_method(v, "event.trackEnded") && v["params"]["queueId"].as_str() == Some("qb"),
         Duration::from_secs(20),
     );
     assert!(ended_b, "never saw trackEnded for qb");
@@ -117,16 +115,27 @@ fn assert_gapless_pair(successor: &str) {
     let mut started_b = None;
     for (i, v) in evs.iter().enumerate() {
         if is_method(v, "event.trackEnded") && v["params"]["queueId"].as_str() == Some("qa") {
-            assert_eq!(v["params"]["gapless"], Value::Bool(true), "qa end not gapless");
+            assert_eq!(
+                v["params"]["gapless"],
+                Value::Bool(true),
+                "qa end not gapless"
+            );
             assert_eq!(v["params"]["continues"], Value::Bool(true));
             ended_a = Some(i);
         }
         if is_method(v, "event.trackStarted") && v["params"]["queueId"].as_str() == Some("qb") {
-            assert_eq!(v["params"]["gapless"], Value::Bool(true), "qb start not gapless");
+            assert_eq!(
+                v["params"]["gapless"],
+                Value::Bool(true),
+                "qb start not gapless"
+            );
             started_b = Some(i);
         }
     }
-    let (ea, sb) = (ended_a.expect("no trackEnded qa"), started_b.expect("no trackStarted qb"));
+    let (ea, sb) = (
+        ended_a.expect("no trackEnded qa"),
+        started_b.expect("no trackStarted qb"),
+    );
     assert!(ea < sb, "trackEnded must precede trackStarted");
     drop(evs);
     engine.shutdown();
@@ -170,7 +179,10 @@ fn assert_gapless_pair(successor: &str) {
     // Align: startup underruns only insert leading zeros, and the signal
     // itself may begin with zero samples (sine starts at 0), so anchor on
     // the first nonzero of each.
-    let first_nz = dump_pcm.iter().position(|s| *s != 0.0).expect("silent dump");
+    let first_nz = dump_pcm
+        .iter()
+        .position(|s| *s != 0.0)
+        .expect("silent dump");
     let exp_nz = expected.iter().position(|s| *s != 0.0).unwrap_or(0);
     let align = first_nz - exp_nz;
     assert!(align + expected.len() <= dump_pcm.len(), "dump too short");
@@ -198,16 +210,20 @@ fn decoder_failure_drains_buffered_audio_and_keeps_the_queue_from_advancing() {
     let source = std::fs::read(dir.join("gapless-a.flac")).unwrap();
     std::fs::write(&damaged, &source[..source.len() / 2]).unwrap();
     let (engine, events) = make_engine(temp.join("audio.f32le"), 44_100);
-    engine.load(LoadParams {
-        queue_id: "damaged".into(),
-        generation_id: 7,
-        source: SourceSpec::File { path: damaged },
-        start_paused: true,
-        position_ms: 0,
-        replay_gain_db: None,
-    }).unwrap();
+    engine
+        .load(LoadParams {
+            queue_id: "damaged".into(),
+            generation_id: 7,
+            source: SourceSpec::File { path: damaged },
+            start_paused: true,
+            position_ms: 0,
+            replay_gain_db: None,
+        })
+        .unwrap();
     let next = dir.join("gapless-b.flac");
-    engine.prefetch("next", next.to_str().unwrap(), 7, None).unwrap();
+    engine
+        .prefetch("next", next.to_str().unwrap(), 7, None)
+        .unwrap();
     engine.play(7).unwrap();
 
     assert!(wait_for(
@@ -218,7 +234,8 @@ fn decoder_failure_drains_buffered_audio_and_keeps_the_queue_from_advancing() {
     engine.shutdown();
     let events = events.lock().unwrap();
     assert!(events.iter().any(|e| {
-        is_method(e, "event.error") && e["params"]["queueId"] == "damaged"
+        is_method(e, "event.error")
+            && e["params"]["queueId"] == "damaged"
             && e["params"]["generationId"] == 7
     }));
     assert!(!events.iter().any(|e| {
@@ -256,7 +273,10 @@ fn natural_end_without_prefetch_reports_gapless_false() {
     );
     assert!(ended);
     let evs = events.lock().unwrap();
-    let e = evs.iter().find(|v| is_method(v, "event.trackEnded")).unwrap();
+    let e = evs
+        .iter()
+        .find(|v| is_method(v, "event.trackEnded"))
+        .unwrap();
     assert_eq!(e["params"]["gapless"], Value::Bool(false));
     assert_eq!(e["params"]["continues"], Value::Bool(false));
     // terminal state must be stopped
@@ -338,10 +358,7 @@ fn fidelity_format_mismatch_boundary_is_honest_not_gapless() {
 
     let ended_b = wait_for(
         &events,
-        |v| {
-            is_method(v, "event.trackEnded")
-                && v["params"]["queueId"].as_str() == Some("qb")
-        },
+        |v| is_method(v, "event.trackEnded") && v["params"]["queueId"].as_str() == Some("qb"),
         Duration::from_secs(20),
     );
     assert!(ended_b, "qb never played after reopen");

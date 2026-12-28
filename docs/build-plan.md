@@ -25,7 +25,7 @@ music-player/
 | audio | Devin SWE-2 | `services/audio/` | Rust service: ffmpeg decode -> one PCM graph -> EQ/RG -> rubato -> FFT tap -> CPAL; gapless prefetch; fidelity bypass; JSON-RPC stdio + `--probe`/`--decode`/`--null-sink` CLIs; cargo tests |
 | ui | (model varies) | `apps/ui/` | Now-playing + library + queue; PixiJS/WebGL2 reactive shader bg; TanStack Virtual; MockCadenceApi; vitest store tests |
 | desktop | Devin SWE-2 | `apps/desktop/` minus `adapters/providers/` | Coordinator (queue, leases, handoff), audio client (supervision, pcm-stream+feed), local adapter, library (better-sqlite3 FTS5, music-metadata, chokidar), preload `window.cadence`, adapter registry + honest placeholders |
-| adapters | lead | `apps/desktop/src/adapters/providers/` | YTM (hidden view + injected controller + youtubei.js catalog), Apple (MusicKit JS in music.apple.com, token endpoint hook), Spotify librespot (pipe sink -> PCM graph), spotify-web (honest fallback) |
+| adapters | lead | `apps/desktop/src/adapters/providers/` | YTM (hidden view + injected controller + InnerTube catalog), Apple (MusicKit JS in music.apple.com, token endpoint hook), Spotify librespot (pipe sink -> PCM graph), spotify-web (honest fallback) |
 
 Interfaces: everything meets at `packages/protocol` — no workstream edits
 it; deviations are reported to the lead and reconciled at merge.

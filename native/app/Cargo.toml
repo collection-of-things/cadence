@@ -1,0 +1,36 @@
+[package]
+name = "cadence-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["desktop"]
+# The app itself, over the real services.
+desktop = ["dep:cadence-backend", "dep:cadence-import", "dep:cadence-system", "dep:log"]
+# Canned data for screenshots, development and the app's own tests. Wins over `desktop`. Never in a
+# release.
+mock = ["dep:cadence-mock"]
+# Rune's developer flags in a release build, to drive and measure it. Never in a release.
+tooling = ["rune/tooling"]
+
+[dependencies]
+cadence-ambient.workspace = true
+cadence-backend = { workspace = true, optional = true }
+cadence-import = { workspace = true, optional = true }
+cadence-mock = { workspace = true, optional = true }
+cadence-protocol.workspace = true
+cadence-system = { workspace = true, optional = true }
+cadence-ui.workspace = true
+cadence-ui-catalog.workspace = true
+cadence-ui-library.workspace = true
+cadence-ui-lyrics.workspace = true
+cadence-ui-player.workspace = true
+cadence-ui-settings.workspace = true
+cadence-ui-shell.workspace = true
+cadence-widgets.workspace = true
+log = { workspace = true, optional = true }
+rune.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

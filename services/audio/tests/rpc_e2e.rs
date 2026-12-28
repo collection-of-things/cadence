@@ -106,9 +106,9 @@ impl Rpc {
     }
 
     fn has_event(&self, method: &str, pred: impl Fn(&Value) -> bool) -> bool {
-        self.seen.iter().any(|v| {
-            v.get("method").and_then(|m| m.as_str()) == Some(method) && pred(v)
-        })
+        self.seen
+            .iter()
+            .any(|v| v.get("method").and_then(|m| m.as_str()) == Some(method) && pred(v))
     }
 }
 
@@ -162,7 +162,10 @@ fn rpc_gapless_playback_over_stdio() {
     // Stale-generation command must be rejected.
     let id = rpc.send("audio.pause", serde_json::json!({"generationId": 999}));
     let r = rpc.response(id, Duration::from_secs(5));
-    assert!(r.get("error").is_some(), "stale generation was honored: {r}");
+    assert!(
+        r.get("error").is_some(),
+        "stale generation was honored: {r}"
+    );
 
     // Wait for qb to end naturally (6s of audio at realtime).
     let ended = rpc.wait_event(
@@ -174,10 +177,7 @@ fn rpc_gapless_playback_over_stdio() {
     );
     assert!(ended.is_some(), "qb never ended");
 
-    assert!(
-        rpc.has_event("event.output", |_| true),
-        "no event.output"
-    );
+    assert!(rpc.has_event("event.output", |_| true), "no event.output");
     assert!(rpc.has_event("event.prefetchReady", |_| true));
     assert!(
         rpc.has_event("event.trackEnded", |v| v["params"]["queueId"] == "qa"

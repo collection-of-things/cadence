@@ -65,25 +65,45 @@ export function cleanLrc(src: string): string {
 /** Word-timed lines from `yrc`, or null unless every sung line has words. */
 export function parseYrc(src: string): LyricLine[] | null {
   const out: LyricLine[] = [];
+  let offsetMs = 0;
   for (const row of src.split(/\r?\n/)) {
+    const off = row.trim().match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
+    if (off) {
+      offsetMs = Number(off[1]) || 0;
+      continue;
+    }
     const head = row.match(/^\[(\d+),(\d+)\]/);
     if (!head) continue;
     const body = row.slice(head[0].length);
+    if (!body.trim() || isCredit(body)) continue;
     const stamps = [...body.matchAll(/\((\d+),(\d+),\d+\)/g)];
     // Text before the first stamp would be untimed.
     if (!stamps.length || body.slice(0, stamps[0]!.index).trim()) return null;
     const words: LyricWord[] = [];
     stamps.forEach((m, i) => {
       // A word runs to the next stamp, so "(oh)" stays one word.
-      const text = body.slice(m.index + m[0].length, stamps[i + 1]?.index ?? body.length);
-      if (!text) return;
-      const startMs = Number(m[1]);
-      words.push({ text, startMs, endMs: startMs + Number(m[2]) });
+      const rawText = body.slice(m.index + m[0].length, stamps[i + 1]?.index ?? body.length);
+      if (!rawText) return;
+      if (!rawText.trim()) {
+        const prev = words[words.length - 1];
+        if (prev && !/\s$/.test(prev.text)) prev.text += " ";
+        return;
+      }
+      let text = rawText;
+      if (/^\s/.test(text)) {
+        const prev = words[words.length - 1];
+        if (prev && !/\s$/.test(prev.text)) prev.text += " ";
+        text = text.trimStart();
+      }
+      const startMs = Math.max(0, Number(m[1]) - offsetMs);
+      const length = Math.max(0, Number(m[2]));
+      words.push({ text, startMs, endMs: startMs + length });
     });
     const line = words.map((w) => w.text).join("");
     if (!line.trim() || isCredit(line)) continue;
-    const startMs = Number(head[1]);
-    out.push({ startMs, endMs: startMs + Number(head[2]), words });
+    const startMs = Math.max(0, Number(head[1]) - offsetMs);
+    const length = Math.max(0, Number(head[2]));
+    out.push({ startMs, endMs: startMs + length, words });
   }
   return out.length ? out : null;
 }

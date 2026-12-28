@@ -9,6 +9,8 @@
 
 import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import type {
+  ArtistDetails,
+  ArtworkRef,
   CatalogEntry,
   CatalogEntryKind,
   CatalogPage,
@@ -46,6 +48,23 @@ interface AmArtwork {
   width?: number;
 }
 
+/** A song with Apple's analysis of it. */
+interface AmAnalysed {
+  attributes?: { isrc?: unknown };
+  relationships?: {
+    "audio-analysis"?: {
+      data?: {
+        attributes?: {
+          bpm?: { main?: unknown };
+          beats?: { beatsInMilliseconds?: unknown; barsInMilliseconds?: unknown };
+          energy?: { main?: unknown };
+          danceability?: { main?: unknown };
+        };
+      }[];
+    };
+  };
+}
+
 interface AmPlayParams {
   id?: string;
   kind?: string;
@@ -74,6 +93,12 @@ interface AmAttributes {
   reason?: { stringForDisplay?: string };
   description?: { standard?: string; short?: string };
   isLive?: boolean;
+  // Artists only, and only when asked for with `extend`.
+  artistBio?: string;
+  bornOrFormed?: string;
+  isGroup?: boolean;
+  origin?: string;
+  editorialArtwork?: Record<string, AmArtwork | undefined>;
 }
 
 interface AmResource {
@@ -82,12 +107,14 @@ interface AmResource {
   href?: string;
   attributes?: AmAttributes;
   relationships?: {
-    tracks?: { data?: AmResource[]; next?: string };
+    tracks?: { data?: AmResource[]; next?: string; meta?: { total?: number } };
     contents?: { data?: AmResource[] };
     artists?: { data?: AmResource[] };
     albums?: { data?: AmResource[] };
     catalog?: { data?: AmResource[] };
+    station?: { data?: AmResource[] };
   };
+  views?: Record<string, { data?: AmResource[]; next?: string } | undefined>;
 }
 
 const ROUTE = "apple-musickit" as const;
@@ -97,6 +124,69 @@ function artwork(aw: AmArtwork | undefined, size = 600) {
   const url = aw.url.replace("{w}", String(size)).replace("{h}", String(size));
   return { url, width: size, height: size };
 }
+
+/**
+ * The photograph Apple's own artist page opens with, `width` pixels across.
+ * The other editorial pictures are banners four times as wide as they are
+ * high, often with the artist's name or a logo set into them.
+ */
+function wideArtwork(art: AmAttributes["editorialArtwork"], width = 2400): ArtworkRef | undefined {
+  const aw = art?.centeredFullscreenBackground;
+  if (!aw?.url || !aw.width || !aw.height) return undefined;
+  const w = Math.min(width, aw.width);
+  const h = Math.round((w * aw.height) / aw.width);
+  return { url: aw.url.replace("{w}", String(w)).replace("{h}", String(h)), width: w, height: h };
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** "June 17, 1987", "June 1987" or "1987" as an ISO date of the same exactness. */
+function isoDate(text: string): string | undefined {
+  const m = text.trim().match(/^(?:([a-z]+)\.? (?:(\d{1,2}), )?)?(\d{4})$/i);
+  if (!m) return /^\d{4}(-\d{2}){0,2}$/.test(text.trim()) ? text.trim() : undefined;
+  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) + 1 : 0;
+  if (!month) return m[3];
+  return [m[3], String(month).padStart(2, "0"), ...(m[2] ? [m[2].padStart(2, "0")] : [])].join("-");
+}
+
+/** Apple marks up its biographies; the page shows plain text. */
+function plainText(html: string): string {
+  return decodeEntities(html.replace(/<(?:br|\/p)[^>]*>/gi, "\n").replace(/<[^>]*>/g, ""))
+    .replace(/[ \t]+/g, " ")
+    .replace(/ ?\n[\n ]*/g, "\n")
+    .trim();
+}
+
+function artistDetails(r: AmResource): ArtistDetails {
+  const a = r.attributes ?? {};
+  const wide = wideArtwork(a.editorialArtwork);
+  const bio = a.artistBio ? plainText(a.artistBio) : "";
+  const since = a.bornOrFormed ? isoDate(a.bornOrFormed) : undefined;
+  const station = entriesOf(r.relationships?.station?.data)[0];
+  return {
+    ...(wide ? { wideArtwork: wide } : {}),
+    ...(a.genreNames?.[0] ? { genre: a.genreNames[0] } : {}),
+    ...(a.origin ? { origin: a.origin } : {}),
+    ...(since ? { bornOrFormed: since } : {}),
+    ...(a.isGroup ? { isGroup: true } : {}),
+    ...(bio ? { bio } : {}),
+    ...(station?.kind === "station" ? { station: station.station } : {}),
+  };
+}
+
+/** An artist page's sections in reading order, as `[view, title, most entries]`. */
+const ARTIST_VIEWS: [string, string, number][] = [
+  ["top-songs", "Top Songs", 20],
+  ["latest-release", "Latest Release", 1],
+  ["featured-albums", "Essential Albums", 10],
+  ["full-albums", "Albums", 100],
+  ["singles", "Singles & EPs", 100],
+  ["live-albums", "Live Albums", 40],
+  ["compilation-albums", "Compilations", 40],
+  ["featured-playlists", "Artist Playlists", 20],
+  ["appears-on-albums", "Appears On", 20],
+  ["similar-artists", "Similar Artists", 20],
+];
 
 function yearOf(releaseDate?: string): number | undefined {
   const y = releaseDate ? parseInt(releaseDate.slice(0, 4), 10) : NaN;
@@ -127,18 +217,21 @@ export function songToTrack(r: AmResource): TrackRef {
         ...(catalogId ? { catalogId } : {}),
       }
     : { kind: "provider" as const, providerItemId: playId, uri: `am:song:${playId}` };
-  const artistId = r.relationships?.artists?.data?.[0]?.id;
+  // Apple may give one display credit for several people. Only pair names with
+  // their own catalog IDs, never split a band name on punctuation.
+  const related = r.relationships?.artists?.data ?? [];
+  const named = related.flatMap(({ id, type, attributes }) =>
+    attributes?.name ? [{ name: attributes.name, ...(id && type === "artists" ? { providerId: id } : {}) }] : [],
+  );
+  const only = related.length === 1 && related[0]?.type === "artists" ? related[0].id : undefined;
   const track: TrackRef = {
     id: `${ROUTE}:${r.id}`,
     route: ROUTE,
     provider: "apple",
     title: a.name ?? "Unknown title",
-    artists: [
-      {
-        name: a.artistName ?? "Unknown artist",
-        ...(artistId ? { providerId: artistId } : {}),
-      },
-    ],
+    artists: named.length && named.length === related.length
+      ? named
+      : [{ name: a.artistName ?? "Unknown artist", ...(only ? { providerId: only } : {}) }],
     durationMs: a.durationInMillis ?? 0,
     source,
     availability: pp !== undefined ? "available" : "unknown",
@@ -173,6 +266,7 @@ function containerFor(r: AmResource): CatalogContainer {
   if (typeof a.trackCount === "number") c.itemCount = a.trackCount;
   const year = yearOf(a.releaseDate);
   if (year !== undefined) c.year = year;
+  if (a.releaseDate) c.releaseDate = a.releaseDate;
   return c;
 }
 
@@ -278,6 +372,7 @@ export interface TtmlLine {
 
 interface OpenSpan {
   isBg: boolean;
+  ignore: boolean;
   timing: { startMs: number; endMs: number } | null;
   word: LyricWord | null;
 }
@@ -285,17 +380,47 @@ interface OpenSpan {
 function spanTiming(attrs: string): OpenSpan["timing"] {
   const begin = attrOf(attrs, "begin");
   const end = attrOf(attrs, "end");
+  const dur = attrOf(attrs, "dur");
   const b = begin === undefined ? null : ttmlTimeToSeconds(begin);
-  const e = end === undefined ? null : ttmlTimeToSeconds(end);
-  return b === null || e === null ? null : { startMs: Math.round(b * 1000), endMs: Math.round(e * 1000) };
+  const e =
+    end !== undefined
+      ? ttmlTimeToSeconds(end)
+      : b !== null && dur !== undefined
+        ? (() => {
+            const d = ttmlTimeToSeconds(dur);
+            return d === null ? null : b + d;
+          })()
+        : null;
+  if (b === null || e === null) return null;
+  const startMs = Math.round(b * 1000);
+  const endMs = Math.max(startMs, Math.round(e * 1000));
+  return { startMs, endMs };
 }
 
-/** Collapse runs of whitespace in a word list, keeping each word's own trailing space. */
+/** Collapse runs of whitespace in a word list, moving leading spaces onto the previous word. */
 function tidyWords(words: LyricWord[]): LyricWord[] {
-  const out = words.map((w) => ({ ...w, text: w.text.replace(/\s+/g, " ") }));
-  if (out.length) out[0]!.text = out[0]!.text.trimStart();
-  return out.filter((w) => w.text.trim());
+  const out: LyricWord[] = [];
+  for (const w of words) {
+    let text = w.text.replace(/\s+/g, " ");
+    if (!text.trim()) {
+      if (out.length && !out[out.length - 1]!.text.endsWith(" ")) {
+        out[out.length - 1]!.text += " ";
+      }
+      continue;
+    }
+    if (text.startsWith(" ")) {
+      if (out.length && !out[out.length - 1]!.text.endsWith(" ")) {
+        out[out.length - 1]!.text += " ";
+      }
+      text = text.trimStart();
+    }
+    out.push({ ...w, text });
+  }
+  return out;
 }
+
+const PUNCT_ONLY = /^[\p{P}\p{S}\s]+$/u;
+const OPENING_PUNCT = /^[\s(\[{«“‘¡¿"']+$/u;
 
 /**
  * Read the lines of an Apple TTML document. Only `<body>` is read, so the
@@ -316,13 +441,15 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
   let backing = "";
   let leadWords: LyricWord[] = [];
   let bgWords: LyricWord[] = [];
+  let pendingLeadPrefix = "";
+  let pendingBgPrefix = "";
   let untimed = false;
   let spans: OpenSpan[] = [];
   const token = /<(\/?)(?:[\w-]+:)?([\w-]+)([^>]*?)(\/?)>|([^<]+)/g;
   for (const m of src.matchAll(token)) {
     const raw = m[5];
     if (raw !== undefined) {
-      if (!inLine) continue;
+      if (!inLine || spans.some((x) => x.ignore)) continue;
       const text = decodeEntities(raw);
       const inBg = spans.some((x) => x.isBg);
       if (inBg) backing += text;
@@ -335,12 +462,31 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
         continue;
       }
       const owner = [...spans].reverse().find((x) => x.timing !== null);
+      // Punctuation outside a timed span (or on a container span wrapping timed inner spans,
+      // such as `<span ttm:role="x-bg">(<span ...>yeah</span>)</span>`) attaches to the
+      // neighbouring timed word rather than invalidating the whole track's syllable timing.
+      if (
+        PUNCT_ONLY.test(text) &&
+        (!owner?.timing || owner.isBg || (owner.word && list[list.length - 1] !== owner.word))
+      ) {
+        const last = list[list.length - 1];
+        if (OPENING_PUNCT.test(text) || !last) {
+          if (inBg) pendingBgPrefix += text;
+          else pendingLeadPrefix += text;
+        } else {
+          last.text += text;
+        }
+        continue;
+      }
       if (!owner?.timing) {
         untimed = true;
         continue;
       }
-      if (!owner.word) {
-        owner.word = { text: "", ...owner.timing };
+      if (!owner.word || list[list.length - 1] !== owner.word) {
+        const prefix = inBg ? pendingBgPrefix : pendingLeadPrefix;
+        if (inBg) pendingBgPrefix = "";
+        else pendingLeadPrefix = "";
+        owner.word = { text: prefix, ...owner.timing };
         list.push(owner.word);
       }
       owner.word.text += text;
@@ -355,16 +501,29 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
         inLine = !selfClosing;
         const begin = attrOf(attrs, "begin");
         const finish = attrOf(attrs, "end");
+        const dur = attrOf(attrs, "dur");
         at = begin === undefined ? null : ttmlTimeToSeconds(begin);
-        end = finish === undefined ? null : ttmlTimeToSeconds(finish);
+        end =
+          finish !== undefined
+            ? ttmlTimeToSeconds(finish)
+            : at !== null && dur !== undefined
+              ? (() => {
+                  const d = ttmlTimeToSeconds(dur);
+                  return d === null ? null : at + d;
+                })()
+              : null;
         lead = "";
         backing = "";
         leadWords = [];
         bgWords = [];
+        pendingLeadPrefix = "";
+        pendingBgPrefix = "";
         untimed = false;
         spans = [];
       } else if (inLine) {
         inLine = false;
+        if (pendingLeadPrefix && leadWords.length) leadWords[leadWords.length - 1]!.text += pendingLeadPrefix;
+        if (pendingBgPrefix && bgWords.length) bgWords[bgWords.length - 1]!.text += pendingBgPrefix;
         const main = tidy(lead);
         const bg = tidy(backing);
         const shownBg = bg && !/^\(.*\)$/.test(bg) ? `(${bg})` : bg;
@@ -372,9 +531,9 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
         if (!text) continue;
         const line: TtmlLine = { at, end, text };
         const words = tidyWords(leadWords);
-        if (!untimed && words.length) {
+        const background = tidyWords(bgWords);
+        if (!untimed && (words.length || background.length)) {
           line.words = words;
-          const background = tidyWords(bgWords);
           if (background.length) line.background = background;
           const all = [...words, ...background];
           line.at ??= Math.min(...all.map((w) => w.startMs)) / 1000;
@@ -387,7 +546,9 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
     } else if (name === "span") {
       if (closing) spans.pop();
       else {
-        const isBg = attrOf(attrs, "ttm:role") === "x-bg";
+        const role = attrOf(attrs, "ttm:role");
+        const isBg = role === "x-bg";
+        const ignore = role === "x-translation" || role === "x-roman" || role === "x-translit";
         // Separate one background phrase from the next.
         if (isBg && !spans.some((x) => x.isBg) && backing.trim()) {
           backing += " ";
@@ -396,10 +557,11 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
         }
         // Inherit the clock, but give the backing phrase its own word.
         const timing = spanTiming(attrs) ?? (isBg ? [...spans].reverse().find((s) => s.timing)?.timing ?? null : null);
-        if (at === null && timing) at = timing.startMs / 1000;
-        if (!selfClosing) spans.push({ isBg, timing, word: null });
+        if (at === null && timing && !ignore) at = timing.startMs / 1000;
+        if (!selfClosing) spans.push({ isBg, ignore, timing, word: null });
       }
     } else if (name === "br") {
+      if (spans.some((x) => x.ignore)) continue;
       if (spans.some((x) => x.isBg)) backing += " ";
       else lead += " ";
       const list = spans.some((x) => x.isBg) ? bgWords : leadWords;
@@ -415,22 +577,29 @@ export function parseTtmlLines(ttml: string): TtmlLine[] {
  * (a half word-timed song would switch styles mid-way).
  */
 export function ttmlWordLines(lines: TtmlLine[]): LyricLine[] | undefined {
-  if (!lines.length || !lines.every((l) => l.words?.length)) return undefined;
+  if (!lines.length || !lines.every((l) => (l.words?.length ?? 0) > 0 || (l.background?.length ?? 0) > 0)) return undefined;
   return lines.map((l) => {
     const words = l.words ?? [];
+    const bg = l.background ?? [];
+    const all = [...words, ...bg];
+    const maxEnd = all.reduce((acc, w) => Math.max(acc, w.endMs), 0);
     return {
       startMs: Math.round((l.at ?? 0) * 1000),
-      endMs: Math.round((l.end ?? 0) * 1000) || (words[words.length - 1]?.endMs ?? 0),
+      endMs: Math.round((l.end ?? 0) * 1000) || maxEnd,
       words,
-      ...(l.background?.length ? { background: l.background } : {}),
+      ...(bg.length ? { background: bg } : {}),
     };
   });
 }
 
 function lrcStamp(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds - m * 60;
-  return `[${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}]`;
+  const s = Math.max(0, seconds);
+  const m = Math.floor(s / 60);
+  const rem = (s - m * 60).toFixed(2);
+  if (rem === "60.00") {
+    return `[${String(m + 1).padStart(2, "0")}:00.00]`;
+  }
+  return `[${String(m).padStart(2, "0")}:${rem.padStart(5, "0")}]`;
 }
 
 /**
@@ -456,12 +625,15 @@ export function ttmlToLrc(ttml: string | TtmlLine[]): string {
 export interface AppleCatalogDeps {
   amp: AmpCall;
   storefront(): Promise<string>;
+  /** When known false, skip authenticated `/v1/me/*` calls that would 403. */
+  isAuthorized?: () => boolean;
 }
 
 interface PagedBlock {
   data?: AmResource[];
   next?: string;
   href?: string;
+  meta?: { total?: number };
 }
 
 function offsetFromNext(next: unknown): number | undefined {
@@ -481,7 +653,19 @@ const TYPE_PARAM: Record<string, string> = {
 };
 
 export class AppleMusicCatalog {
+  /** Remembered total track counts for recently opened library playlists (bounded). */
+  private readonly playlistTotals = new Map<string, number>();
+
   constructor(private deps: AppleCatalogDeps) {}
+
+  private rememberTotal(path: string, total: number | undefined): void {
+    if (typeof total !== "number" || !Number.isFinite(total)) return;
+    if (this.playlistTotals.size >= 32 && !this.playlistTotals.has(path)) {
+      const oldest = this.playlistTotals.keys().next().value;
+      if (oldest !== undefined) this.playlistTotals.delete(oldest);
+    }
+    this.playlistTotals.set(path, total);
+  }
 
   async query(req: CatalogRequest): Promise<CatalogPage> {
     switch (req.kind) {
@@ -494,19 +678,21 @@ export class AppleMusicCatalog {
       case "radio":
         return this.radio();
       case "album":
-        return this.detail("albums", req.id, false);
+        return this.detail("albums", req.id, false, req.offset, req.limit);
       case "playlist":
-        return this.detail("playlists", req.id, false);
+        return this.detail("playlists", req.id, false, req.offset, req.limit);
       case "artist":
         return this.artist(req.id);
       case "library":
         return this.library(req);
       case "libraryDetail":
-        return this.detail(req.collection, req.id, true);
+        return this.detail(req.collection, req.id, true, req.offset, req.limit);
       case "lyrics":
         return this.lyrics(req.songId);
       case "songLinks":
         return this.songLinks(req.songId);
+      case "beats":
+        return this.beats(req.songId);
       case "addToLibrary":
         return this.addToLibrary(req.ids);
     }
@@ -569,11 +755,17 @@ export class AppleMusicCatalog {
   }
 
   private async home(): Promise<CatalogPage> {
-    // Listen Now — personalized recommendations (requires auth).
-    let sections: CatalogSection[] = [];
-    try {
-      const res = (await this.amp("/v1/me/recommendations")) as { data?: AmResource[] };
-      for (const rec of res.data ?? []) {
+    if (this.deps.isAuthorized?.() === false) {
+      return this.browse("Listen Now");
+    }
+    // Listen Now — fetch personalized recommendations and recently played in parallel.
+    const [recsResult, recentResult] = await Promise.allSettled([
+      this.amp("/v1/me/recommendations") as Promise<{ data?: AmResource[] }>,
+      this.amp("/v1/me/recent/played", { limit: "20" }) as Promise<{ data?: AmResource[] }>,
+    ]);
+    const sections: CatalogSection[] = [];
+    if (recsResult.status === "fulfilled") {
+      for (const rec of recsResult.value.data ?? []) {
         const a = rec.attributes ?? {};
         const title = a.title?.stringForDisplay ?? "For You";
         const entries = entriesOf(rec.relationships?.contents?.data);
@@ -586,21 +778,12 @@ export class AppleMusicCatalog {
           });
         }
       }
-    } catch {
-      // Personalized sections are best-effort — a transient failure or
-      // missing auth must not sink the whole page.
     }
-    // Recently played — also needs auth, but degrade silently.
-    try {
-      const recent = (await this.amp("/v1/me/recent/played", { limit: "20" })) as {
-        data?: AmResource[];
-      };
-      const entries = entriesOf(recent.data);
+    if (recentResult.status === "fulfilled") {
+      const entries = entriesOf(recentResult.value.data);
       if (entries.length) {
         sections.push({ id: "recently-played", title: "Recently Played", entries });
       }
-    } catch {
-      /* degrade */
     }
     if (sections.length === 0) return this.browse("Listen Now");
     return { title: "Listen Now", sections };
@@ -608,24 +791,28 @@ export class AppleMusicCatalog {
 
   private async browse(title = "Browse"): Promise<CatalogPage> {
     const sf = await this.sf();
-    // The web app's own browse data comes from the editorial groupings feed.
-    try {
-      const res = (await this.amp(`/v1/editorial/${sf}/groupings`, {
+    // Fetch editorial groupings and charts in parallel so an empty or failed
+    // editorial feed never adds a sequential round-trip.
+    const [groupingsResult, chartsResult] = await Promise.allSettled([
+      this.amp(`/v1/editorial/${sf}/groupings`, {
         platform: "web",
         name: "browse",
         limit: "30",
-      })) as { data?: Record<string, { children?: AmResource[] } | AmResource[] > };
-      const sections = sectionsFromGroupings(res.data);
+      }) as Promise<{ data?: Record<string, { children?: AmResource[] } | AmResource[]> }>,
+      this.amp(`/v1/catalog/${sf}/charts`, {
+        types: "songs,albums,playlists",
+        limit: "20",
+      }) as Promise<{ results?: Record<string, { chart?: string; name?: string; data?: AmResource[] }[]> }>,
+    ]);
+    if (groupingsResult.status === "fulfilled") {
+      const sections = sectionsFromGroupings(groupingsResult.value.data);
       if (sections.length) return { title, sections };
-    } catch {
-      /* fall through to charts */
     }
-    const res = (await this.amp(`/v1/catalog/${sf}/charts`, {
-      types: "songs,albums,playlists",
-      limit: "20",
-    })) as { results?: Record<string, { chart?: string; name?: string; data?: AmResource[] }[]> };
+    if (chartsResult.status === "rejected") {
+      throw chartsResult.reason;
+    }
     const sections: CatalogSection[] = [];
-    for (const [key, blocks] of Object.entries(res.results ?? {})) {
+    for (const [key, blocks] of Object.entries(chartsResult.value.results ?? {})) {
       for (const block of blocks ?? []) {
         const entries = entriesOf(block.data);
         if (!entries.length) continue;
@@ -636,94 +823,177 @@ export class AppleMusicCatalog {
   }
 
   private async radio(): Promise<CatalogPage> {
-    const sections: CatalogSection[] = [];
-    // Recently played stations (personal) first.
-    try {
-      const recent = (await this.amp("/v1/me/recent/played", { limit: "25" })) as {
-        data?: AmResource[];
-      };
-      const stations = entriesOf((recent.data ?? []).filter((r) => baseType(r.type) === "stations"));
-      if (stations.length) {
-        sections.push({ id: "recent-stations", title: "Recently Played", entries: stations });
-      }
-    } catch {
-      /* unauthenticated — drop silently */
-    }
-    // Featured stations via editorial groupings (name=radio), else search.
     const sf = await this.sf();
-    let featured: CatalogEntry[] = [];
-    try {
-      const res = (await this.amp(`/v1/editorial/${sf}/groupings`, {
+    const wantRecent = this.deps.isAuthorized?.() !== false;
+    const [recentResult, groupingsResult, searchResult] = await Promise.allSettled([
+      wantRecent
+        ? (this.amp("/v1/me/recent/played", { limit: "25" }) as Promise<{ data?: AmResource[] }>)
+        : Promise.resolve({ data: [] as AmResource[] }),
+      this.amp(`/v1/editorial/${sf}/groupings`, {
         platform: "web",
         name: "radio",
         limit: "30",
-      })) as { data?: Record<string, { children?: AmResource[] } | AmResource[]> };
-      const grouped = sectionsFromGroupings(res.data);
+      }) as Promise<{ data?: Record<string, { children?: AmResource[] } | AmResource[]> }>,
+      this.amp(`/v1/catalog/${sf}/search`, {
+        term: "apple music",
+        types: "stations",
+        limit: "20",
+      }) as Promise<{ results?: Record<string, PagedBlock> }>,
+    ]);
+    const sections: CatalogSection[] = [];
+    if (recentResult.status === "fulfilled") {
+      const stations = entriesOf((recentResult.value.data ?? []).filter((r) => baseType(r.type) === "stations"));
+      if (stations.length) {
+        sections.push({ id: "recent-stations", title: "Recently Played", entries: stations });
+      }
+    }
+    let featured: CatalogEntry[] = [];
+    if (groupingsResult.status === "fulfilled") {
+      const grouped = sectionsFromGroupings(groupingsResult.value.data);
       for (const s of grouped) {
         const st = s.entries.filter((e) => e.kind === "station");
         if (st.length) featured.push(...st);
       }
-    } catch {
-      /* fall through */
     }
-    if (featured.length === 0) {
-      try {
-        const res = (await this.amp(`/v1/catalog/${sf}/search`, {
-          term: "apple music",
-          types: "stations",
-          limit: "20",
-        })) as { results?: Record<string, PagedBlock> };
-        featured = entriesOf(res.results?.stations?.data);
-      } catch {
-        /* leave empty */
-      }
+    if (featured.length === 0 && searchResult.status === "fulfilled") {
+      featured = entriesOf(searchResult.value.results?.stations?.data);
     }
     if (featured.length) sections.push({ id: "stations", title: "Stations", entries: featured });
     return { title: "Radio", sections };
   }
 
-  private async detail(collection: "albums" | "playlists", id: string, library: boolean): Promise<CatalogPage> {
-    const sf = await this.sf();
+  private async detail(
+    collection: "albums" | "playlists",
+    id: string,
+    library: boolean,
+    offset?: number,
+    limit?: number,
+  ): Promise<CatalogPage> {
+    const sf = library ? "us" : await this.sf();
     const path = library
       ? `/v1/me/library/${collection}/${encodeURIComponent(id)}`
       : `/v1/catalog/${sf}/${collection}/${encodeURIComponent(id)}`;
-    const res = (await this.amp(path)) as { data?: AmResource[] };
-    const r = res.data?.[0];
+    const paged = offset !== undefined || limit !== undefined;
+    const maxPageLimit = library ? 100 : 300;
+
+    // Continuation page: the caller already has the header, so fetch tracks only.
+    if (paged && (offset ?? 0) > 0) {
+      const start = offset!;
+      const pageLimit = Math.min(limit ?? maxPageLimit, maxPageLimit);
+      const fetchTracks = async (at: number): Promise<PagedBlock> => {
+        try {
+          return (await this.amp(`${path}/tracks`, { limit: pageLimit, offset: at })) as PagedBlock;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (/\b404\b|not found/i.test(msg)) return { data: [] };
+          throw e;
+        }
+      };
+      // Library playlists cap limit at 100; when the caller asked for a larger chunk and we know
+      // another page exists, fetch 2 pages concurrently to halve total streaming time gently.
+      const knownTotal = library ? this.playlistTotals.get(path) : undefined;
+      const wantSecond =
+        library &&
+        collection === "playlists" &&
+        (limit ?? 0) > maxPageLimit &&
+        knownTotal !== undefined &&
+        start + maxPageLimit < knownTotal;
+      const blocks = wantSecond
+        ? await Promise.all([fetchTracks(start), fetchTracks(start + maxPageLimit)])
+        : [await fetchTracks(start)];
+      const allResources: AmResource[] = [];
+      let lastNext: string | undefined;
+      let totalCount: number | undefined;
+      for (const b of blocks) {
+        const items = b.data ?? [];
+        if (typeof b.meta?.total === "number") totalCount = b.meta.total;
+        if (items.length === 0) {
+          lastNext = undefined;
+          break;
+        }
+        allResources.push(...items);
+        lastNext = b.next;
+        if (!lastNext) break;
+      }
+      this.rememberTotal(path, totalCount);
+      const tracks = entriesOf(allResources).filter(
+        (e): e is Extract<CatalogEntry, { kind: "song" }> => e.kind === "song",
+      );
+      const rawNext = offsetFromNext(lastNext);
+      const nextOffset = rawNext !== undefined && rawNext > start && tracks.length > 0 ? rawNext : undefined;
+      return {
+        sections: [{ id: "tracks", title: "Tracks", entries: tracks }],
+        ...(nextOffset !== undefined ? { nextOffset } : {}),
+        ...(totalCount !== undefined ? { totalCount } : {}),
+      };
+    }
+
+    const firstLimit = paged ? Math.min(limit ?? 25, maxPageLimit) : 100;
+    let r: AmResource | undefined;
+    let prefetchedTracks: PagedBlock | undefined;
+
+    if (library && collection === "playlists") {
+      // Library playlists store tracks on /tracks — fetch header and first page in parallel.
+      const [metaRes, tracksRes] = await Promise.all([
+        this.amp(path) as Promise<{ data?: AmResource[] }>,
+        this.amp(`${path}/tracks`, { limit: firstLimit, offset: 0 }).catch((e) => {
+          // Apple Music returns 404 on /tracks for an empty library playlist.
+          const msg = e instanceof Error ? e.message : String(e);
+          if (/\b404\b|not found/i.test(msg)) return { data: [] };
+          throw e;
+        }) as Promise<PagedBlock>,
+      ]);
+      r = metaRes.data?.[0];
+      prefetchedTracks = tracksRes;
+    } else {
+      const params = paged && collection === "playlists" ? { "limit[tracks]": firstLimit } : undefined;
+      const res = (await this.amp(path, params)) as { data?: AmResource[] };
+      r = res.data?.[0];
+    }
+
     if (!r) throw new CatalogError(`${collection.slice(0, -1)} ${id} not found`, false);
     const a = r.attributes ?? {};
-    // Library playlist details don't embed tracks — they live on /tracks.
-    // Albums (catalog or library) do embed them in relationships.tracks.
-    // Either way the track list can paginate; follow `next` up to a cap.
     let trackResources: AmResource[] = [];
-    const MAX_TRACKS = 500;
     let next: string | undefined;
-    const take = (block: { data?: AmResource[]; next?: string }) => {
+    let totalCount: number | undefined = typeof a.trackCount === "number" ? a.trackCount : undefined;
+    const take = (block: PagedBlock) => {
       trackResources.push(...(block.data ?? []));
       next = block.next;
+      if (typeof block.meta?.total === "number") totalCount = block.meta.total;
     };
-    let trackRel = r.relationships?.tracks;
-    if (library && collection === "playlists" && !trackRel?.data?.length) {
-      const t = (await this.amp(`${path}/tracks`, { limit: "100" })) as {
-        data?: AmResource[];
-        next?: string;
-      };
-      take(t);
+
+    const trackRel = r.relationships?.tracks;
+    if (prefetchedTracks !== undefined && !trackRel?.data?.length) {
+      take(prefetchedTracks);
+    } else if (trackRel) {
+      take(trackRel);
+    }
+    if (library && collection === "playlists") {
+      this.rememberTotal(path, totalCount);
+    }
+
+    let truncated = false;
+    let nextOffset: number | undefined;
+    if (paged) {
+      const rawNext = offsetFromNext(next);
+      if (rawNext !== undefined && rawNext > 0 && trackResources.length > 0) {
+        nextOffset = rawNext;
+      }
     } else {
-      trackResources = trackRel?.data ?? [];
-      next = trackRel?.next;
+      // Unpaged callers (Electron UI) expect the full track list up to MAX_TRACKS.
+      const MAX_TRACKS = 500;
+      for (let pages = 0; next && trackResources.length < MAX_TRACKS && pages < 6; pages++) {
+        const before = trackResources.length;
+        const page = (await this.amp(next)) as PagedBlock;
+        take(page);
+        if (trackResources.length === before) break;
+      }
+      if (next) {
+        trackResources = trackResources.slice(0, MAX_TRACKS);
+        truncated = true;
+      }
     }
-    // `next` links can keep returning empty pages — cap by page count too,
-    // and bail when a page adds nothing.
-    for (let pages = 0; next && trackResources.length < MAX_TRACKS && pages < 6; pages++) {
-      const before = trackResources.length;
-      const page = (await this.amp(next)) as { data?: AmResource[]; next?: string };
-      take(page);
-      if (trackResources.length === before) break;
-    }
-    if (next) {
-      // Pages beyond the cap are dropped — flagged honestly on the page.
-      trackResources = trackResources.slice(0, MAX_TRACKS);
-    }
+
     const tracks = entriesOf(trackResources).filter(
       (e): e is Extract<CatalogEntry, { kind: "song" }> => e.kind === "song",
     );
@@ -732,7 +1002,9 @@ export class AppleMusicCatalog {
       title: a.name ?? "Untitled",
       ...(a.artistName ?? a.curatorName ? { subtitle: a.artistName ?? a.curatorName } : {}),
       ...(aw ? { artwork: aw } : {}),
-      ...(next !== undefined ? { truncated: true } : {}),
+      ...(nextOffset !== undefined ? { nextOffset } : {}),
+      ...(totalCount !== undefined ? { totalCount } : {}),
+      ...(truncated ? { truncated: true } : {}),
       sections: [{ id: "tracks", title: "Tracks", entries: tracks }],
     };
     if (a.description?.standard ?? a.editorialNotes?.standard) {
@@ -747,39 +1019,27 @@ export class AppleMusicCatalog {
 
   private async artist(id: string): Promise<CatalogPage> {
     const sf = await this.sf();
-    const res = (await this.amp(`/v1/catalog/${sf}/artists/${encodeURIComponent(id)}`)) as { data?: AmResource[] };
-    const a = res.data?.[0]?.attributes ?? {};
-    const aw = artwork(a.artwork);
-    const page: CatalogPage = {
-      title: a.name ?? "Artist",
-      ...(aw ? { artwork: aw } : {}),
-      sections: [],
+    const params: Record<string, string> = {
+      views: ARTIST_VIEWS.map(([view]) => view).join(","),
+      extend: "artistBio,bornOrFormed,editorialArtwork,isGroup,origin",
+      include: "station",
     };
-    const views: [string, string][] = [
-      ["top-songs", "Top Songs"],
-      ["top-albums", "Top Albums"],
-      ["latest-release", "Latest Release"],
-      ["top-playlists", "Playlists"],
-      ["similar-artists", "Similar Artists"],
-    ];
-    // Five view calls in parallel — the IPC bound is 20s total.
-    const fetched = await Promise.all(
-      views.map(async ([view, title]) => {
-        try {
-          const v = (await this.amp(`/v1/catalog/${sf}/artists/${encodeURIComponent(id)}/view/${view}`, { limit: "10" })) as {
-            data?: AmResource[];
-          };
-          const entries = entriesOf(v.data);
-          return entries.length ? { view, title, entries } : null;
-        } catch {
-          return null; // a missing view just drops
-        }
-      }),
-    );
-    for (const v of fetched) {
-      if (v) sections_push(page, `artist-${v.view}`, v.title, v.entries);
+    for (const [view, , limit] of ARTIST_VIEWS) params[`limit[artists:${view}]`] = String(limit);
+    const res = (await this.amp(`/v1/catalog/${sf}/artists/${encodeURIComponent(id)}`, params)) as { data?: AmResource[] };
+    const r = res.data?.[0];
+    if (!r) throw new CatalogError(`artist ${id} not found`, false);
+    const aw = artwork(r.attributes?.artwork, 1200);
+    const sections: CatalogSection[] = [];
+    for (const [view, title] of ARTIST_VIEWS) {
+      const entries = entriesOf(r.views?.[view]?.data);
+      if (entries.length) sections.push({ id: `artist-${view}`, title, entries });
     }
-    return page;
+    return {
+      title: r.attributes?.name ?? "Artist",
+      ...(aw ? { artwork: aw } : {}),
+      artist: artistDetails(r),
+      sections,
+    };
   }
 
   private async library(req: Extract<CatalogRequest, { kind: "library" }>): Promise<CatalogPage> {
@@ -842,6 +1102,33 @@ export class AppleMusicCatalog {
     };
   }
 
+  /** Apple's own analysis of a song, which its apps mix songs by. Not every song has one. */
+  private async beats(songId: string): Promise<CatalogPage> {
+    const sf = await this.sf();
+    const res = (await this.amp(`/v1/catalog/${sf}/songs/${encodeURIComponent(songId)}`, {
+      include: "audio-analysis",
+    })) as { data?: AmResource[] };
+    const song = res.data?.[0] as unknown as AmAnalysed | undefined;
+    const said = song?.relationships?.["audio-analysis"]?.data?.[0]?.attributes;
+    const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+    const places = (list: unknown) => (Array.isArray(list) ? list.filter((at): at is number => number(at) !== undefined).slice(0, 6000) : []);
+    const isrc = song?.attributes?.isrc;
+    const bpm = number(said?.bpm?.main);
+    const energy = number(said?.energy?.main);
+    const danceability = number(said?.danceability?.main);
+    return {
+      sections: [],
+      beats: {
+        ...(typeof isrc === "string" ? { isrc } : {}),
+        ...(bpm !== undefined ? { bpm } : {}),
+        beatsMs: places(said?.beats?.beatsInMilliseconds),
+        barsMs: places(said?.beats?.barsInMilliseconds),
+        ...(energy !== undefined ? { energy } : {}),
+        ...(danceability !== undefined ? { danceability } : {}),
+      },
+    };
+  }
+
   private async addToLibrary(
     ids: Partial<Record<"songs" | "albums" | "playlists" | "music-videos", string[]>>,
   ): Promise<CatalogPage> {
@@ -853,10 +1140,6 @@ export class AppleMusicCatalog {
     await this.amp("/v1/me/library", params, "post");
     return { sections: [] };
   }
-}
-
-function sections_push(page: CatalogPage, id: string, title: string, entries: CatalogEntry[]): void {
-  page.sections.push({ id, title, entries });
 }
 
 /**

@@ -1,0 +1,39 @@
+<!doctype html>
+<title>YouTube Music</title>
+<script>
+  var config = {"LOGGED_IN":%SIGNED_IN%,"INNERTUBE_CLIENT_VERSION":"1.20261213.16.00","VISITOR_DATA":"fake-visitor","SESSION_INDEX":"0"};
+  window.ytcfg = { get: (key) => config[key] };
+</script>
+<ytmusic-app>
+  <ytmusic-player-bar><span class="title"></span><span class="byline"></span></ytmusic-player-bar>
+  <div id="movie_player"><video></video></div>
+</ytmusic-app>
+<script>
+  // The few parts of the site's player that Cadence drives.
+  let playing = null;
+  const player = document.querySelector("#movie_player");
+  const video = document.querySelector("video");
+  player.getVideoData = () => ({ video_id: playing });
+  // An ad runs in the song's own <video>. The site keeps the place to go to until it is over.
+  let ad = null;
+  const setAd = (on) => {
+    if (Boolean(ad) === on) return;
+    const then = ad?.then ?? video.currentTime;
+    ad = on ? { then } : null;
+    player.classList.toggle("ad-showing", on);
+    video.src = on ? "/fake-audio/ad.wav" : "/fake-audio/" + playing + ".wav";
+    if (!on) video.currentTime = then;
+    void video.play();
+  };
+  player.seekTo = (seconds) => { if (ad) ad.then = seconds; else video.currentTime = seconds; };
+  const load = (id) => {
+    playing = id;
+    ad = null;
+    player.classList.remove("ad-showing");
+    video.src = "/fake-audio/" + id + ".wav";
+    if (window.adFirst) setAd(true);
+  };
+  document.querySelector("ytmusic-app").addEventListener("yt-navigate", (event) => load(event.detail.endpoint.watchEndpoint.videoId));
+  const asked = new URL(location.href).searchParams.get("v");
+  if (asked) load(asked);
+</script>

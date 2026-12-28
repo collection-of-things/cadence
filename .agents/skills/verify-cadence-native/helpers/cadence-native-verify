@@ -1,0 +1,604 @@
+#!/usr/bin/env node
+/**
+ * Verification CLI for native Cadence (Rune) and its Electron reference.
+ * Preserves the user's running Cadence, profile, and audio device at all times.
+ */
+
+import { execFileSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { CdpClient, NativeClient, sleep } from "./client.mjs";
+import { explore } from "./explore/campaign.mjs";
+import { speed } from "./speed.mjs";
+import { ALL_FLOWS, runFlows } from "./flows.mjs";
+import {
+  DEFAULT_ELECTRON_BIN,
+  DEFAULT_NATIVE_BIN,
+  DEFAULT_SIDECAR_SCRIPT,
+  REPO_ROOT,
+  USER_PROFILE,
+  VerifyError,
+  assertNotUserProfile,
+  checkDisplayLock,
+  checkNativeDesktopBuild,
+  inspectUserProfileLock,
+  launchSession,
+  loadSession,
+  resolveAudioBin,
+  stopSession,
+} from "./session.mjs";
+
+function fail(message, code = 1) {
+  console.error(`cadence-native-verify: ${message}`);
+  process.exit(code);
+}
+
+function parseFlags(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith("--")) {
+      positionals.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    if (eq >= 0) {
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      continue;
+    }
+    const key = arg.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) {
+      flags[key] = true;
+    } else {
+      flags[key] = next;
+      i += 1;
+    }
+  }
+  return { positionals, flags };
+}
+
+function checkDiskFree() {
+  try {
+    const out = execFileSync("df", ["-k", REPO_ROOT], { encoding: "utf8" });
+    const lines = out.trim().split("\n");
+    const cols = lines.at(-1).trim().split(/\s+/);
+    const availKb = Number(cols[3]);
+    return {
+      availGb: Number((availKb / (1024 * 1024)).toFixed(2)),
+      rawLine: lines.at(-1),
+    };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+function checkVmpSign() {
+  try {
+    const out = execFileSync("node", [join(REPO_ROOT, "scripts", "vmp-sign.mjs"), "--check"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { ok: true, detail: out.trim() };
+  } catch (e) {
+    return { ok: false, detail: `${e.stdout ?? ""}${e.stderr ?? ""}`.trim() || e.message };
+  }
+}
+
+function cmdDoctor(flags) {
+  const display = checkDisplayLock();
+  const disk = checkDiskFree();
+  const vmp = checkVmpSign();
+  const profile = inspectUserProfileLock();
+  const audioBin = resolveAudioBin();
+  const builds = {
+    nativeDebug: existsSync(DEFAULT_NATIVE_BIN),
+    nativeDebugDesktop: checkNativeDesktopBuild(DEFAULT_NATIVE_BIN),
+    nativeRelease: existsSync(join(REPO_ROOT, "native", "target", "release", "cadence-native")),
+    electronBin: existsSync(DEFAULT_ELECTRON_BIN),
+    uiDist: existsSync(join(REPO_ROOT, "apps", "ui", "dist", "index.html")),
+    desktopMain: existsSync(join(REPO_ROOT, "apps", "desktop", "dist", "main.cjs")),
+    desktopSidecar: existsSync(DEFAULT_SIDECAR_SCRIPT),
+    audioBin: audioBin !== null,
+    audioBinPath: audioBin,
+    fixturesLibrary: existsSync(join(REPO_ROOT, "test", "fixtures", "library")),
+    fixturesGenerated: existsSync(join(REPO_ROOT, "test", "fixtures", "generated")),
+  };
+  const ok =
+    display.ok &&
+    builds.nativeDebug &&
+    builds.nativeDebugDesktop &&
+    builds.electronBin &&
+    builds.uiDist &&
+    builds.desktopMain &&
+    builds.desktopSidecar &&
+    builds.audioBin &&
+    builds.fixturesLibrary &&
+    vmp.ok;
+  const report = { ok, display, disk, builds, vmp, userProfile: profile };
+  if (flags.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`Doctor: ${ok ? "PASS" : "FAIL"}`);
+    console.log(`  Display unlocked & on-console: ${display.ok} (locked=${display.consoleLocked}, onConsole=${display.onConsole})`);
+    console.log(`  Disk free: ${disk.availGb ?? "?"} GB`);
+    console.log(`  Native debug binary (desktop): ${builds.nativeDebug} (desktop=${builds.nativeDebugDesktop})`);
+    console.log(`  Electron binary: ${builds.electronBin}`);
+    console.log(`  UI dist / Desktop dist: ${builds.uiDist} / ${builds.desktopMain && builds.desktopSidecar}`);
+    console.log(`  Audio binary: ${builds.audioBin} (${builds.audioBinPath ?? "missing"})`);
+    console.log(`  VMP signature: ${vmp.ok}`);
+    console.log(`  User profile in use: ${profile.inUse} (pids=${profile.liveProcesses.map((p) => p.pid).join(",") || "none"})`);
+  }
+  process.exit(ok ? 0 : 1);
+}
+
+function cmdAppleStatus(flags) {
+  const status = inspectUserProfileLock();
+  if (flags.json) {
+    console.log(JSON.stringify(status, null, 2));
+  } else {
+    console.log(`User profile (${status.profilePath}): ${status.inUse ? "IN USE" : "FREE"}`);
+    if (status.singletonLock) console.log(`  SingletonLock: ${status.singletonLock} (alive=${status.singletonPidAlive})`);
+    console.log(`  cadence-native-instance.lock present: ${status.nativeLockPresent}`);
+    console.log(`  Live processes: ${status.liveProcesses.map((p) => `${p.pid}`).join(", ") || "none"}`);
+  }
+  process.exit(status.inUse ? 2 : 0);
+}
+
+function cmdAppleCopy(flags) {
+  const dest = flags.dest;
+  if (!dest || typeof dest !== "string") fail("--dest <dir> is required");
+  assertNotUserProfile(dest);
+  const status = inspectUserProfileLock();
+  if (status.inUse) {
+    fail(
+      `refusing to copy Apple Music session while user profile is in use (pids=${status.liveProcesses.map((p) => p.pid).join(",")})`,
+      2,
+    );
+  }
+  const appleSrc = join(USER_PROFILE, "Partitions", "provider-apple");
+  if (!existsSync(appleSrc)) {
+    fail(`Apple Music partition not found at ${appleSrc}`, 1);
+  }
+  mkdirSync(join(dest, "Partitions"), { recursive: true });
+  cpSync(appleSrc, join(dest, "Partitions", "provider-apple"), { recursive: true, preserveTimestamps: true });
+  const copied = ["Partitions/provider-apple"];
+  for (const optional of ["Local State", "WidevineCdm"]) {
+    const src = join(USER_PROFILE, optional);
+    if (existsSync(src)) {
+      cpSync(src, join(dest, optional), { recursive: true, preserveTimestamps: true });
+      copied.push(optional);
+    }
+  }
+  console.log(JSON.stringify({ ok: true, dest: resolve(dest), copied }));
+}
+
+function appendTranscript(runDir, entry) {
+  const transcriptPath = join(resolve(runDir), "evidence", "transcript.jsonl");
+  mkdirSync(dirname(transcriptPath), { recursive: true });
+  appendFileSync(transcriptPath, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
+}
+
+function electronFindScript(q) {
+  return `(() => {
+    const q = ${JSON.stringify(q)};
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    };
+    const accName = (el) => {
+      const aria = el.getAttribute('aria-label');
+      if (aria) return aria;
+      const title = el.getAttribute('title');
+      if (title) return title;
+      return (el.innerText || el.textContent || '').trim();
+    };
+    const roleOf = (el) => el.getAttribute('role') || (el.tagName === 'BUTTON' ? 'button' : el.tagName === 'INPUT' ? ((el.type === 'checkbox') ? 'checkbox' : (el.type === 'range') ? 'slider' : 'textbox') : el.tagName.toLowerCase());
+    let root = document;
+    if (q.within) {
+      const anc = [...document.querySelectorAll('*')].find((el) => el.matches?.(q.within) || el.getAttribute('aria-label') === q.within || el.classList.contains(q.within));
+      if (!anc) return { total: 0, matched: false, ambiguous: false, match: null, candidates: [] };
+      root = anc;
+    }
+    const pool = q.selector
+      ? [...root.querySelectorAll(q.selector)]
+      : [...root.querySelectorAll('button, input, select, a, [role], h1, h2, p, span, div')];
+    const matches = pool.filter((el) => {
+      if (!visible(el)) return false;
+      if (q.role && roleOf(el).toLowerCase() !== q.role.toLowerCase()) return false;
+      if (q.label && !accName(el).includes(q.label)) return false;
+      if (q.text && !(el.innerText || el.textContent || '').includes(q.text)) return false;
+      return true;
+    }).map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        tag: el.tagName.toLowerCase(),
+        role: roleOf(el),
+        label: el.getAttribute('aria-label') || undefined,
+        text: (el.innerText || el.textContent || '').trim().slice(0, 120) || undefined,
+        rect: [Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100],
+      };
+    });
+    const idx = q.nth !== undefined ? q.nth : (matches.length === 1 ? 0 : -1);
+    return {
+      total: matches.length,
+      matched: idx >= 0 && idx < matches.length,
+      ambiguous: q.nth === undefined && matches.length > 1,
+      match: idx >= 0 && idx < matches.length ? matches[idx] : null,
+      candidates: matches.slice(0, 20),
+    };
+  })()`;
+}
+
+/** The element query the `--role/--key/--label/--text/--within/--nth` flags describe. */
+function pickQuery(flags, names) {
+  const q = {};
+  for (const name of names) if (flags[name] !== undefined) q[name] = String(flags[name]);
+  if (flags.nth !== undefined) q.nth = Number(flags.nth);
+  return q;
+}
+
+function writeJson(path, value) {
+  const out = resolve(String(path));
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify(value, null, 2));
+  return out;
+}
+
+async function driveNative(session, action, flags) {
+  const num = (name, fallback) => Number(flags[name] ?? fallback);
+  const query = () => pickQuery(flags, ["role", "key", "label", "text", "within"]);
+  const mods = () => Object.fromEntries(["cmd", "ctrl", "shift", "alt"].filter((m) => flags[m]).map((m) => [m, true]));
+  const pointer = (type) => client.input({ type, x: num("x"), y: num("y") });
+  const client = await NativeClient.open(session.sockPath);
+  try {
+    switch (action) {
+      case "hello":
+      case "windows":
+        return await client.call(action);
+      case "tree": {
+        const res = await client.call("tree");
+        if (!flags.out) return res;
+        return { written: writeJson(flags.out, res), frame: res.frame, revision: res.revision };
+      }
+      case "tree-diff":
+        return await client.call("tree.diff", flags.since !== undefined ? { sinceRevision: num("since") } : {});
+      case "find":
+        return await client.call("find", query());
+      case "click": {
+        const type = flags.double ? "double-click" : "tap";
+        if (flags.x !== undefined && flags.y !== undefined) return await pointer(type);
+        const match = await client.find(query());
+        if (flags.semantic && match.key) return await client.clickSemantic(match.key);
+        const point = await client.point(query());
+        return { clicked: match, point, result: await client.click(point, type) };
+      }
+      case "key":
+        return await client.key(String(flags.name), mods());
+      case "type": {
+        const target = pickQuery(flags, ["role", "key", "label"]);
+        return await client.type(Object.keys(target).length ? target : null, String(flags.value ?? ""));
+      }
+      case "wait": {
+        const params = { timeout: num("timeout", 10), ...pickQuery(flags, ["key", "text"]) };
+        if (flags.idle) params.idle = true;
+        if (flags.frame !== undefined) params.frame = num("frame");
+        return await client.waitFor(params);
+      }
+      case "snap": {
+        const out = resolve(String(flags.out));
+        mkdirSync(dirname(out), { recursive: true });
+        return await client.snap(out);
+      }
+      case "resize":
+        return await client.resize(num("width"), num("height"));
+      case "appearance": {
+        const params = { awaitFrame: true };
+        if (flags.scheme) params.scheme = String(flags.scheme);
+        if (flags["reduce-motion"] !== undefined) params.reduceMotion = String(flags["reduce-motion"]) === "true";
+        if (flags["text-scale"] !== undefined) params.textScale = num("text-scale");
+        return await client.call("window.appearance", params);
+      }
+      case "wheel":
+        return await client.input({ type: "wheel", x: num("x", 640), y: num("y", 400), dx: num("dx", 0), dy: num("dy", 0) });
+      case "drag":
+        return await client.drag([num("x1"), num("y1")], [num("x2"), num("y2")], num("dur", 0.3));
+      case "move":
+      case "down":
+      case "up":
+        return await pointer(action);
+      case "power":
+        return await client.input({ power: String(flags.event) });
+      case "clock": {
+        const params = { awaitFrame: true };
+        if (flags.mode) params.mode = String(flags.mode);
+        if (flags.advance !== undefined) params.advance = num("advance");
+        if (flags.timeout !== undefined) params.timeout = num("timeout");
+        return await client.call("clock", params);
+      }
+      case "sidecar-status":
+        return readSidecarStatus(session);
+      case "ax-check":
+        return axCheck(session);
+      default:
+        throw new VerifyError(`unknown native drive action: ${action}`);
+    }
+  } finally {
+    client.close();
+  }
+}
+
+function readSidecarStatus(session) {
+  if (!session.sidecarStatusPath || !existsSync(session.sidecarStatusPath)) return { present: false };
+  return JSON.parse(readFileSync(session.sidecarStatusPath, "utf8"));
+}
+
+function axCheck(session) {
+  const script = `tell application "System Events" to tell (first process whose unix id is ${session.pid}) to get {name, count of windows, name of every window}`;
+  try {
+    return { ok: true, ax: execFileSync("osascript", ["-e", script], { encoding: "utf8", timeout: 5000 }).trim() };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function driveElectron(session, action, flags) {
+  const client = await CdpClient.open(session.cdpPort);
+  try {
+    switch (action) {
+      case "find": {
+        const q = pickQuery(flags, ["role", "label", "text", "selector", "within"]);
+        // Await inside the try: the finally below closes the CDP socket, and a bare return
+        // would close it before the response arrives.
+        return await client.eval(electronFindScript(q));
+      }
+      case "click": {
+        let x = flags.x !== undefined ? Number(flags.x) : null;
+        let y = flags.y !== undefined ? Number(flags.y) : null;
+        let matched = null;
+        if (x === null || y === null) {
+          const q = pickQuery(flags, ["role", "label", "text", "selector", "within"]);
+          const found = await client.eval(electronFindScript(q));
+          if (!found.matched || !found.match) {
+            throw new Error(`click target not uniquely matched (total=${found.total}, ambiguous=${found.ambiguous}): ${JSON.stringify(q)}`);
+          }
+          matched = found.match;
+          x = matched.rect[0] + matched.rect[2] / 2;
+          y = matched.rect[1] + matched.rect[3] / 2;
+        }
+        const clickCount = flags.double ? 2 : 1;
+        await client.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount });
+        await client.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount });
+        await sleep(80);
+        return { clicked: matched, point: [x, y] };
+      }
+      case "key": {
+        let modifiers = 0;
+        if (flags.alt) modifiers |= 1;
+        if (flags.ctrl) modifiers |= 2;
+        if (flags.cmd) modifiers |= 4;
+        if (flags.shift) modifiers |= 8;
+        const name = String(flags.name);
+        const keyMap = {
+          Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+          Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+          Return: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+          Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+          ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+          Left: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+          ArrowRight: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+          Right: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+          ArrowUp: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+          Up: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+          ArrowDown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+          Down: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+        };
+        const info = keyMap[name] ?? {
+          key: name,
+          code: name.length === 1 && /[a-z]/i.test(name) ? `Key${name.toUpperCase()}` : name,
+          windowsVirtualKeyCode: name.length === 1 ? name.toUpperCase().charCodeAt(0) : 0,
+          ...(name.length === 1 && modifiers === 0 ? { text: name } : {}),
+        };
+        await client.call("Input.dispatchKeyEvent", { type: "keyDown", modifiers, ...info });
+        await client.call("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...info });
+        await sleep(80);
+        return { key: name, modifiers };
+      }
+      case "type": {
+        if (flags.selector || flags.label) {
+          const found = await client.eval(electronFindScript({ selector: flags.selector, label: flags.label }));
+          if (!found.matched || !found.match) throw new Error("type target not found");
+          const [x, y] = [found.match.rect[0] + found.match.rect[2] / 2, found.match.rect[1] + found.match.rect[3] / 2];
+          await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+          await client.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+        }
+        await client.call("Input.insertText", { text: String(flags.value ?? "") });
+        await sleep(80);
+        return { typed: String(flags.value ?? "") };
+      }
+      case "wait": {
+        const timeoutMs = (flags.timeout !== undefined ? Number(flags.timeout) : 10) * 1000;
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (flags.text) {
+            const has = await client.eval(`document.body.innerText.includes(${JSON.stringify(String(flags.text))})`);
+            if (has) return { matched: true, text: flags.text };
+          } else if (flags.selector) {
+            const has = await client.eval(`Boolean(document.querySelector(${JSON.stringify(String(flags.selector))}))`);
+            if (has) return { matched: true, selector: flags.selector };
+          } else {
+            return { waited: true };
+          }
+          await sleep(100);
+        }
+        throw new Error(`Electron wait timed out for ${JSON.stringify(flags)}`);
+      }
+      case "snap": {
+        const out = resolve(String(flags.out));
+        mkdirSync(dirname(out), { recursive: true });
+        const res = await client.call("Page.captureScreenshot", { format: "png" });
+        writeFileSync(out, Buffer.from(res.data, "base64"));
+        return { path: out };
+      }
+      case "resize": {
+        const w = Number(flags.width);
+        const h = Number(flags.height);
+        await client.eval(`window.resizeTo(${w}, ${h})`);
+        await sleep(300);
+        return { width: w, height: h };
+      }
+      case "wheel": {
+        await client.call("Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          x: Number(flags.x ?? 640),
+          y: Number(flags.y ?? 400),
+          // Match the native convention: a negative dy scrolls down (CDP's deltaY is inverted).
+          deltaX: -Number(flags.dx ?? 0),
+          deltaY: -Number(flags.dy ?? 0),
+        });
+        await sleep(80);
+        return { wheeled: true };
+      }
+      case "drag": {
+        const x1 = Number(flags.x1);
+        const y1 = Number(flags.y1);
+        const x2 = Number(flags.x2);
+        const y2 = Number(flags.y2);
+        await client.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x1, y: y1 });
+        await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: x1, y: y1, button: "left", clickCount: 1 });
+        for (let i = 1; i <= 10; i += 1) {
+          const x = x1 + ((x2 - x1) * i) / 10;
+          const y = y1 + ((y2 - y1) * i) / 10;
+          await client.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left" });
+          await sleep(25);
+        }
+        await client.call("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", clickCount: 1 });
+        await sleep(80);
+        return { dragged: true };
+      }
+      case "down": {
+        const x = Number(flags.x);
+        const y = Number(flags.y);
+        await client.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+        return { down: true, point: [x, y] };
+      }
+      case "move": {
+        const x = Number(flags.x);
+        const y = Number(flags.y);
+        const ev = { type: "mouseMoved", x, y };
+        if (flags.down) { ev.button = "left"; ev.buttons = 1; }
+        await client.call("Input.dispatchMouseEvent", ev);
+        return { moved: true, point: [x, y] };
+      }
+      case "up": {
+        const x = Number(flags.x);
+        const y = Number(flags.y);
+        await client.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+        return { up: true, point: [x, y] };
+      }
+      case "eval":
+        return await client.eval(String(flags.expr ?? "null"));
+      case "tree": {
+        const res = await client.eval(`(() => ({
+          title: document.title,
+          h1: document.querySelector('h1')?.textContent,
+          snapshot: window.cadence ? null : null,
+          text: document.body.innerText.slice(0, 4000)
+        }))()`);
+        if (flags.out) writeJson(flags.out, res);
+        return res;
+      }
+      case "sidecar-status":
+        return readSidecarStatus(session);
+      default:
+        fail(`unsupported Electron drive action: ${action}`);
+    }
+  } finally {
+    client.close();
+  }
+}
+
+async function cmdDrive(positionals, flags) {
+  const runDir = flags["run-dir"];
+  if (!runDir) fail("--run-dir <dir> is required");
+  const action = positionals[0];
+  if (!action) fail("drive action is required");
+  const session = loadSession(runDir);
+  try {
+    const result = session.app === "native"
+      ? await driveNative(session, action, flags)
+      : await driveElectron(session, action, flags);
+    appendTranscript(runDir, { app: session.app, action, flags, ok: true, result });
+    console.log(JSON.stringify(result, null, 2));
+  } catch (err) {
+    appendTranscript(runDir, { app: session.app, action, flags, ok: false, error: err.message });
+    fail(err.message, 1);
+  }
+}
+
+async function cmdLaunch(flags) {
+  const launched = await launchSession({
+    app: flags.app,
+    runDir: flags["run-dir"],
+    userData: flags["user-data"],
+    keepData: Boolean(flags["keep-data"]),
+    music: flags.music,
+    size: flags.size,
+    mock: flags.mock,
+    bin: flags.bin,
+    offscreen: Boolean(flags.offscreen),
+    sidecarStatus: Boolean(flags["sidecar-status"]),
+  });
+  console.log(JSON.stringify({ ok: true, ...launched }, null, 2));
+}
+
+async function cmdCleanup(flags) {
+  if (!flags["run-dir"]) fail("--run-dir <dir> is required");
+  const runDir = resolve(flags["run-dir"]);
+  const session = loadSession(runDir);
+  await stopSession(session);
+  appendTranscript(runDir, { app: session.app, action: "cleanup", ok: true, pid: session.pid });
+  console.log(JSON.stringify({ ok: true, runDir, cleanedPid: session.pid, evidencePreserved: join(runDir, "evidence") }));
+}
+
+const USAGE = `Usage:
+  cadence-native-verify flow [<${ALL_FLOWS.join("|")}>...] [--only <text>] [--window] [--jobs N] [--no-build] [--bin <path>] [--music <dir>] [--run-dir <dir>] [--break no-restore] [--json]
+  cadence-native-verify explore [--time 2m] [--run-time 20s] [--jobs N] [--no-build] [--bin <path>] [--no-shrink] [--shrink-time 60s] [--run-dir <dir>] [--keep-run-dir] [--replay <trace>]
+  cadence-native-verify speed [--service <apple|youtube>] [--runs 5] [--bin <path>] [--sidecar <path>] [--against-bin <path> --against-sidecar <path>] [--out <json>]
+  cadence-native-verify doctor [--json]
+  cadence-native-verify launch --app <native|electron> [--run-dir <dir>] [--music <dir>] [--user-data <dir>] [--keep-data] [--size WxH] [--mock <mode>] [--sidecar-status] [--offscreen]
+  cadence-native-verify drive --run-dir <dir> <action> [flags...]
+  cadence-native-verify cleanup --run-dir <dir>
+  cadence-native-verify apple-session-status [--json]
+  cadence-native-verify apple-session-copy --dest <dir>`;
+
+const [subcmd, ...rest] = process.argv.slice(2);
+const { positionals, flags } = parseFlags(rest);
+const commands = {
+  doctor: () => cmdDoctor(flags),
+  "apple-session-status": () => cmdAppleStatus(flags),
+  "apple-session-copy": () => cmdAppleCopy(flags),
+  launch: () => cmdLaunch(flags),
+  drive: () => cmdDrive(positionals, flags),
+  cleanup: () => cmdCleanup(flags),
+  flow: async () => process.exit(await runFlows(positionals, flags)),
+  speed: () => speed(flags),
+  explore: async () => process.exit(await explore(flags)),
+};
+
+if (flags.help || subcmd === "help" || subcmd === "--help") {
+  console.log(USAGE);
+  process.exit(0);
+}
+if (!commands[subcmd]) fail(USAGE);
+try {
+  await commands[subcmd]();
+} catch (err) {
+  if (err instanceof VerifyError) fail(err.message, err.code);
+  fail(err.stack ?? err.message);
+}

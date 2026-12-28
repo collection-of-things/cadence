@@ -1,6 +1,7 @@
 pub mod decode;
 pub mod dsp;
 pub mod engine;
+pub mod events;
 pub mod fft;
 #[cfg(target_os = "linux")]
 pub mod pw_sink;
@@ -8,3 +9,5 @@ pub mod resample;
 pub mod ringbuf;
 pub mod rpc;
 pub mod sink;
+#[cfg(feature = "symphonia-decoder")]
+pub mod symphonia_decoder;

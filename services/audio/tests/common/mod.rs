@@ -1,5 +1,5 @@
-use cadence_audio::decode::{DecodeRequest, Decoder, FfmpegDecoder, PcmKind};
 use anyhow::Result;
+use cadence_audio::decode::{DecodeRequest, Decoder, FfmpegDecoder, PcmKind};
 use std::path::{Path, PathBuf};
 
 pub fn fixtures_dir() -> PathBuf {

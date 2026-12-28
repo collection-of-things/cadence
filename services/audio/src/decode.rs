@@ -111,7 +111,7 @@ struct FfprobeFormat {
 
 /// Resolve a decoder tool binary: prefer the sibling of our executable
 /// (packaged layout), fall back to PATH (dev/system install).
-fn tool_bin(name: &str) -> String {
+pub(crate) fn tool_bin(name: &str) -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(name);
@@ -145,8 +145,7 @@ pub fn probe_file(path: &Path) -> Result<AudioInfo> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let parsed: FfprobeOut =
-        serde_json::from_slice(&out.stdout).context("parsing ffprobe JSON")?;
+    let parsed: FfprobeOut = serde_json::from_slice(&out.stdout).context("parsing ffprobe JSON")?;
     let streams = parsed.streams.unwrap_or_default();
     let stream = streams
         .iter()
@@ -186,7 +185,10 @@ pub fn probe_file(path: &Path) -> Result<AudioInfo> {
         bail!("could not determine sample rate for {}", path.display());
     }
     Ok(AudioInfo {
-        codec: stream.codec_name.clone().unwrap_or_else(|| "unknown".into()),
+        codec: stream
+            .codec_name
+            .clone()
+            .unwrap_or_else(|| "unknown".into()),
         duration_ms,
         sample_rate_hz,
         channels: stream.channels.unwrap_or(2),
@@ -195,44 +197,68 @@ pub fn probe_file(path: &Path) -> Result<AudioInfo> {
     })
 }
 
-/// A live decode: PCM samples streamed from a subprocess stdout.
-/// Killing is handled on Drop so a stalled ffmpeg never outlives its track.
+/// Object-safe sample reader behind a decode stream.
+pub(crate) trait PcmReader: Send {
+    fn read_f32(&mut self, buf: &mut [f32]) -> std::io::Result<usize>;
+    fn read_s32(&mut self, buf: &mut [i32]) -> std::io::Result<usize>;
+}
+
+/// A live decode. Backends may stream from a subprocess or decode in-process;
+/// the graph sees the same sample reads either way.
 pub struct DecodeStream {
     pub info: AudioInfo,
     pub kind: PcmKind,
-    child: Child,
-    stdout: BufReader<ChildStdout>,
+    reader: Box<dyn PcmReader>,
 }
 
 impl DecodeStream {
+    pub(crate) fn new(info: AudioInfo, kind: PcmKind, reader: Box<dyn PcmReader>) -> Self {
+        DecodeStream { info, kind, reader }
+    }
+
     /// Read up to `buf.len()` samples. Returns count read (0 = EOF).
     pub fn read_f32(&mut self, buf: &mut [f32]) -> std::io::Result<usize> {
         debug_assert_eq!(self.kind, PcmKind::F32);
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 4)
-        };
-        let n = self.read_pcm(bytes)?;
-        Ok(n / 4)
+        self.reader.read_f32(buf)
     }
 
     pub fn read_s32(&mut self, buf: &mut [i32]) -> std::io::Result<usize> {
         debug_assert_eq!(self.kind, PcmKind::S32);
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 4)
-        };
-        let n = self.read_pcm(bytes)?;
-        Ok(n / 4)
+        self.reader.read_s32(buf)
     }
+}
 
+struct FfmpegStream {
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl FfmpegStream {
     fn read_pcm(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         let n = read_full(&mut self.stdout, bytes)?;
         if n == 0 && !bytes.is_empty() {
             let status = self.child.wait()?;
             if !status.success() {
-                return Err(std::io::Error::other(format!("ffmpeg exited with {status}")));
+                return Err(std::io::Error::other(format!(
+                    "ffmpeg exited with {status}"
+                )));
             }
         }
         Ok(n)
+    }
+}
+
+impl PcmReader for FfmpegStream {
+    fn read_f32(&mut self, buf: &mut [f32]) -> std::io::Result<usize> {
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 4) };
+        Ok(self.read_pcm(bytes)? / 4)
+    }
+
+    fn read_s32(&mut self, buf: &mut [i32]) -> std::io::Result<usize> {
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 4) };
+        Ok(self.read_pcm(bytes)? / 4)
     }
 }
 
@@ -250,7 +276,7 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
-impl Drop for DecodeStream {
+impl Drop for FfmpegStream {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -309,12 +335,14 @@ impl Decoder for FfmpegDecoder {
             .stdout
             .take()
             .ok_or_else(|| anyhow!("ffmpeg stdout missing"))?;
-        Ok(DecodeStream {
+        Ok(DecodeStream::new(
             info,
-            kind: req.kind,
-            child,
-            stdout: BufReader::with_capacity(1 << 16, stdout),
-        })
+            req.kind,
+            Box::new(FfmpegStream {
+                child,
+                stdout: BufReader::with_capacity(1 << 16, stdout),
+            }),
+        ))
     }
 }
 

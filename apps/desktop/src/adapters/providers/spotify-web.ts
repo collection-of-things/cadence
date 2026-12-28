@@ -49,7 +49,7 @@ export class SpotifyWebAdapter extends ProviderViewAdapter {
       route: this.route,
       state: "unavailable",
       stateDetail:
-        "Spotify web playback in a packaged build needs Widevine via Castlabs EVS signing (not configured tonight).",
+        "The Spotify web player is not available in this version of Cadence. Spotify Connect plays Spotify instead.",
       playback: {
         engine: "provider-engine",
         canPlay: false,
@@ -63,7 +63,7 @@ export class SpotifyWebAdapter extends ProviderViewAdapter {
       visuals: { kind: "ambient" },
       notes: [
         "Fallback for when librespot cannot obtain an audio key.",
-        "Requires EVS-signed build for DRM playback; signing hooks are prepared in the package config.",
+        "Needs a signed build of Cadence to play protected songs.",
       ],
     });
   }

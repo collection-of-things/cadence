@@ -1,0 +1,187 @@
+<!doctype html>
+<title>Apple Music</title>
+<h1>Apple Music</h1>
+<script>
+  // The parts of MusicKit that Cadence drives. Time passes, but nothing sounds, unless a flow asks
+  // for songs: those play through the audio element that Apple's page has too.
+  const account = %ACCOUNT%;
+  const sounds = %SOUNDS%;
+  // What Apple's own page heard of songs, to be heard again in place of the drums.
+  const recorded = %RECORDED%;
+  window.AudioContext = class extends AudioContext {
+    constructor(options) { super({ sampleRate: %RATE%, ...options }); }
+  };
+  const API = "https://amp-api.music.apple.com";
+  const States = { none: 0, loading: 1, playing: 2, paused: 3, stopped: 4, ended: 5, seeking: 6, waiting: 7, stalled: 8, completed: 9 };
+  const listeners = {};
+  const tell = (name) => (listeners[name] ?? []).forEach((heard) => heard({}));
+
+  const player = sounds ? document.body.appendChild(Object.assign(document.createElement("audio"), { id: "apple-music-player" })) : null;
+  // What a flow has the next seeks do, and every one after those. "unanswered": it gets there and
+  // never says so. "lost": nothing happens. "slow": it takes 1.2 s. The real one does all three.
+  window.nextSeeks = [];
+  window.everySeek = null;
+  let seeks = 0;
+
+  const queue = { items: [], position: -1 };
+  let started = null; // when the clock was let go, on performance.now()
+  let elapsed = 0;
+  const kit = {
+    // Songs are mixed at very different levels, and these are quiet ones.
+    get volume() { return this.level ?? 1; },
+    set volume(level) { this.level = level; if (player) player.volume = level * 0.4; },
+    bitrate: 256,
+    previewOnly: false,
+    storefrontId: "us",
+    playbackState: States.none,
+    developerToken: "fake-developer-token",
+    get musicUserToken() { return account ?? undefined; },
+    get isAuthorized() { return account !== null; },
+    hasMusicSubscription: async () => account !== null,
+    queue,
+    get nowPlayingItem() { return queue.items[queue.position] ?? null; },
+    get currentPlaybackDuration() { return this.nowPlayingItem?.seconds ?? 0; },
+    get currentPlaybackTime() { return player ? player.currentTime : elapsed + (started === null ? 0 : (performance.now() - started) / 1000); },
+    addEventListener(name, heard) { (listeners[name] ??= []).push(heard); },
+    async setQueue(what) {
+      const id = String(what.song ?? what.items?.[0]?.id ?? what.station);
+      queue.items = [await load(id)];
+      queue.position = 0;
+      stop(States.stopped);
+      elapsed = 0;
+      if (player) player.src = queue.items[0].src;
+      tell("nowPlayingItemDidChange");
+    },
+    async playLater(what) {
+      const id = String(what.song ?? what.items?.[0]?.id);
+      queue.items.push(await load(id));
+    },
+    async removeItem(at) { queue.items.splice(at, 1); },
+    async play() {
+      if (player) return player.play();
+      if (started === null) started = performance.now();
+      this.playbackState = States.playing;
+      tell("playbackStateDidChange");
+    },
+    async pause() { stop(States.paused); tell("playbackStateDidChange"); },
+    async stop() { stop(States.stopped); tell("playbackStateDidChange"); },
+    async seekToTime(seconds) {
+      const mine = ++seeks;
+      const goes = window.nextSeeks.shift() ?? window.everySeek;
+      const never = new Promise(() => {});
+      // It waits for the sound of that moment, and the last of a song never comes.
+      if (goes === "lost" || seconds > this.currentPlaybackDuration - 0.05) return never;
+      if (goes === "slow") await new Promise((done) => setTimeout(done, 1200));
+      // A newer one took its place.
+      if (mine !== seeks) return;
+      if (player) player.currentTime = seconds;
+      else {
+        elapsed = seconds;
+        if (started !== null) started = performance.now();
+        tell("playbackTimeDidChange");
+      }
+      if (goes === "unanswered") return never;
+    },
+    async skipToNextItem() {
+      queue.position += 1;
+      if (player) {
+        player.src = queue.items[queue.position].src;
+        tell("nowPlayingItemDidChange");
+        return player.play();
+      }
+      elapsed = 0;
+      started = performance.now();
+      this.playbackState = States.playing;
+      tell("nowPlayingItemDidChange");
+      tell("playbackStateDidChange");
+    },
+    async authorize() { return false; },
+    async unauthorize() {},
+    api: {
+      async music(path, params) {
+        const url = new URL(path, API);
+        for (const [key, value] of Object.entries(params ?? {})) url.searchParams.set(key, value);
+        const said = await fetch(url, { headers: { authorization: "Bearer fake", ...(account ? { "media-user-token": account } : {}) } });
+        if (!said.ok) throw new Error(`${said.status} ${said.statusText}`);
+        const text = await said.text();
+        return { url: url.href, status: said.status, text, data: JSON.parse(text) };
+      },
+      async post(path, params) {
+        const url = new URL(path, API);
+        for (const [key, value] of Object.entries(params ?? {})) url.searchParams.set(key, value);
+        await fetch(url, { method: "POST", headers: { authorization: "Bearer fake", ...(account ? { "media-user-token": account } : {}) } });
+        return {};
+      },
+    },
+  };
+  async function load(id) {
+    const { seconds } = await fetch(`/fake-song/${id}`).then((said) => said.json());
+    // Apple's songs are fed to the element from memory as well.
+    const src = player ? URL.createObjectURL(await fetch(`/fake-song/${id}/sound`).then((said) => said.blob())) : undefined;
+    const recording = recorded[loaded++ % recorded.length];
+    return { id, seconds, src, heard: recording && levels(recording.frames) };
+  }
+  let loaded = 0;
+  /** Its frames: when each was heard, and how loud the 48 bands were, in dB. */
+  function levels(packed) {
+    const bytes = Uint8Array.from(atob(packed), (letter) => letter.charCodeAt(0));
+    return Array.from({ length: bytes.length / 50 }, (_, i) => {
+      const [low, high, ...bands] = bytes.subarray(i * 50, i * 50 + 50);
+      return { ms: low + high * 256, bands: bands.map((step) => step / 2 - 100) };
+    });
+  }
+  if (recorded.length) {
+    AnalyserNode.prototype.getFloatFrequencyData = function (bins) {
+      const now = player.currentTime * 1000;
+      const { bands } = kit.nowPlayingItem.heard.findLast((frame) => frame.ms <= now) ?? { bands: Array(48).fill(-100) };
+      // A bin that two bands share was no louder than the softer one.
+      const edge = (i) => (20 * 1000 ** (i / 48) * this.fftSize) / this.context.sampleRate;
+      bins.fill(0);
+      bands.forEach((db, i) => {
+        for (let bin = Math.floor(edge(i)); bin < Math.min(bins.length, Math.ceil(edge(i + 1))); bin += 1) bins[bin] = Math.min(bins[bin], db);
+      });
+    };
+  }
+  if (player) {
+    const now = (state) => () => { kit.playbackState = state; tell("playbackStateDidChange"); };
+    player.addEventListener("playing", now(States.playing));
+    player.addEventListener("pause", now(States.paused));
+    player.addEventListener("seeking", now(States.seeking));
+    player.addEventListener("seeked", () => now(player.paused ? States.paused : States.playing)());
+    player.addEventListener("timeupdate", () => tell("playbackTimeDidChange"));
+    player.addEventListener("ended", () => (queue.position + 1 < queue.items.length ? void kit.skipToNextItem() : now(States.completed)()));
+    // The site keeps its page busy now and then, and then nothing else gets a turn.
+    const busy = [40, 130, 25, 70, 150, 30, 95];
+    let turn = 0;
+    setInterval(() => {
+      const until = performance.now() + busy[turn++ % busy.length];
+      while (performance.now() < until);
+    }, 1370);
+  }
+  function stop(state) {
+    if (player) { player.pause(); kit.playbackState = state; return; }
+    elapsed = kit.currentPlaybackTime;
+    started = null;
+    kit.playbackState = state;
+  }
+  setInterval(() => {
+    if (started === null || player) return;
+    if (kit.currentPlaybackTime < kit.currentPlaybackDuration) return tell("playbackTimeDidChange");
+    if (queue.position + 1 < queue.items.length) return void kit.skipToNextItem();
+    stop(States.completed);
+    tell("playbackStateDidChange");
+  }, 250);
+
+  // The site loads the SDK, then sets it up a little later.
+  const [script, setUp] = %KIT_MS%;
+  let ready = false;
+  setTimeout(() => {
+    window.MusicKit = {
+      PlaybackStates: States,
+      PlaybackBitrate: { HIGH: 256 },
+      Events: { authorizationStatusDidChange: "authorizationStatusDidChange" },
+      getInstance() { if (!ready) throw new Error("not configured"); return kit; },
+    };
+  }, script);
+  setTimeout(() => { ready = true; }, setUp);
+</script>

@@ -12,7 +12,7 @@ mod common;
 
 use cadence_audio::decode::PcmKind;
 use cadence_audio::engine::{Engine, EngineConfig, LoadParams, SourceSpec};
-use cadence_audio::sink::{DeviceCaps, Negotiated, NullCaps, resolve_positions};
+use cadence_audio::sink::{resolve_positions, DeviceCaps, Negotiated, NullCaps};
 use common::fixtures_dir;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};

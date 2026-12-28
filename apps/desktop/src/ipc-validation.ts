@@ -89,6 +89,7 @@ const CATALOG_REQUEST_KINDS: ReadonlySet<string> = new Set([
   "libraryDetail",
   "lyrics",
   "songLinks",
+  "beats",
   "addToLibrary",
 ]);
 const ENTRY_KINDS: ReadonlySet<string> = new Set(["song", "album", "playlist", "artist", "station"]);
@@ -102,8 +103,8 @@ export function parsePlatformId(u: unknown): Result<ProviderId, InvalidIpcPayloa
 
 /** Common id + paging bounds shared by every catalog request kind. */
 const MAX_ID_LEN = 256;
-const MAX_LIMIT = 50;
-const MAX_OFFSET = 10_000;
+const MAX_LIMIT = 300;
+const MAX_OFFSET = 100_000;
 
 function checkPaging(u: { limit?: unknown; offset?: unknown }): InvalidIpcPayload | null {
   if (u.limit !== undefined && (typeof u.limit !== "number" || !Number.isInteger(u.limit) || u.limit < 1 || u.limit > MAX_LIMIT)) {
@@ -167,6 +168,7 @@ export function parseCatalogQuery(
       break;
     }
     case "lyrics":
+    case "beats":
     case "songLinks": {
       const e = checkId(req.songId, req.kind);
       if (e) return err(e);

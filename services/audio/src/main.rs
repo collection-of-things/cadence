@@ -118,7 +118,11 @@ fn decode_file(
     })?;
     let target = rate.unwrap_or(info.sample_rate_hz);
     let mut resampler = if target != info.sample_rate_hz {
-        Some(StreamingResampler::new(info.sample_rate_hz, target, ch as usize)?)
+        Some(StreamingResampler::new(
+            info.sample_rate_hz,
+            target,
+            ch as usize,
+        )?)
     } else {
         None
     };
@@ -218,14 +222,7 @@ fn serve(cli: Cli) -> Result<i32> {
         };
 
     let emit = rpc::stdout_emitter();
-    let engine = Engine::new(
-        cfg,
-        Arc::clone(&emit),
-        sink_obj,
-        caps,
-        fft_cons,
-        core,
-    );
+    let engine = Engine::new(cfg, Arc::clone(&emit), sink_obj, caps, fft_cons, core);
     engine.start_monitor();
     Ok(rpc::run_stdio(engine, emit))
 }

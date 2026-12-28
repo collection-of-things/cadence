@@ -1,0 +1,17 @@
+Work in /Users/xdd/.t3/worktrees/cadence/t3-liquid-glass-63df40b0a5e5068f. Read docs/brand/sideglow/BRIEF.md first, follow all of it, and open every image it names. Then open docs/brand/sideglow/kit/ref/craft-bar-drawn-with-js.jpg and craft-bar-night-shift.png beside them: both were drawn with JavaScript by a model like you. That is how good the hand has to be. Learn from the marks, do not copy the subjects. You are making `docs/brand/sideglow/pastel/`. You name it.
+
+I want one tiny masterpiece, drawn with JavaScript only, that happens to be an app icon. Very HUMAN-DRAWN. Not digital at all, not like an SVG. Every other icon in the Dock was made with a pen tool. This one was made by somebody at a table at night, with colour on their fingers.
+
+**Your tools.** Black sugar paper, a bit rough. (1) A soft pastel stick used on its side, which catches the tooth of the paper and skips. (2) The same stick on its corner, pressed hard, for the one or two edges that burn. (3) A wax crayon underneath that keeps the pastel off in places. (4) A thumb, which drags colour the way the light goes and leaves a dirty edge. Three or four colours from Ember and the black of the paper, which you leave alone wherever there is no light. Swap one tool for one you make up if you like. Write a mark for each: how it starts, drags, skips, runs dry, overlaps. Everything is built out of those marks. No blur, no smooth gradients, no glow effect, no clean shape with noise on top. If there is a glow, it is there because you put a hundred strokes of the right colour in the right direction.
+
+**The subject is yours.** One thing, or one small place, seen close, big in the tile, lit from one side. It has to feel like listening without showing anything that plays music. It has to be simple enough for a stranger to name at 64 pixels and odd enough that they have never seen it on an icon. Big shape first: decide it as a flat silhouette, at 32 pixels, before you make a single nice mark. The mark for the sidebar is that same silhouette cut out of coloured paper in two or three pieces, still by hand, still not quite straight.
+
+**The feeling.** I want you to imagine this and get it into the picture, but DO NOT draw anything from it:
+
+> its like half 11 at night and you're on the bus home, top deck, front seat. long day. only one earbud works so you've got the left half of the song. its not even a song you love, it was just next. then the bus swings round the big corner and all the light from the shops comes in from one side and slides across everybody, one after another, right as the chorus opens up, and for about four seconds the whole bus is in a film and nobody knows but you. an old man catches you grinning and grins back, no idea why. you miss your stop. you dont mind. you walk back the long way so you can play it again, and its not as good the second time, and thats ok, you were there.
+>
+> and an older one: you're 8 and you're meant to be asleep. your big sister's got the radio on next door, really quiet, and there's a strip of light down the side of the door. you cant hear the words, only the low bits coming through the wall. you put your hand flat on the wall so you can feel it. you fall asleep like that.
+
+Do not draw: a bus, a street, shops, earbuds, a radio, a door, a hand, a bed, people or faces. Find your own picture that holds both of those: ordinary dark, and then the light comes in from the side and for a moment everything is lovely, and it's only yours.
+
+Put your heart and soul into it. This is the one you would sign. Good luck.

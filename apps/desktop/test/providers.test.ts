@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AdapterEvent, TrackRef } from "@cadence/protocol";
-import { normalizeHit, bestThumb } from "../src/adapters/providers/youtube-music-catalog.js";
+import { YouTubeMusicCatalog } from "../src/adapters/providers/youtube-music-catalog.js";
 import { YouTubeMusicAdapter } from "../src/adapters/providers/youtube-music.js";
 import { SpotifyLibrespotAdapter, type LibrespotGraph } from "../src/adapters/providers/spotify-librespot.js";
 
@@ -30,27 +30,77 @@ const graph: LibrespotGraph = {
   setVolume: async () => {},
 };
 
-describe("youtube-music-catalog normalizeHit", () => {
-  it("maps an InnerTube song result to a hit", () => {
-    const hit = normalizeHit({
-      video_id: "abc123",
-      title: { text: "Song Title" },
-      subtitle: { text: "Artist One, Artist Two • Album Name" },
-      duration: { seconds: 213 },
-      thumbnails: [
-        { url: "https://i/small.jpg", width: 60, height: 60 },
-        { url: "https://i/large.jpg", width: 544, height: 544 },
+/** A song row as music.youtube.com sends it, trimmed of tracking and menus. */
+const songRow = {
+  musicResponsiveListItemRenderer: {
+    thumbnail: {
+      musicThumbnailRenderer: {
+        thumbnail: {
+          thumbnails: [
+            { url: "https://yt3.googleusercontent.com/cover=w60-h60-l90-rj", width: 60, height: 60 },
+            { url: "https://yt3.googleusercontent.com/cover=w120-h120-l90-rj", width: 120, height: 120 },
+          ],
+        },
+      },
+    },
+    flexColumns: [
+      [{ text: "Get Lucky", navigationEndpoint: { watchEndpoint: { videoId: "4D7u5KF7SP8" } } }],
+      [
+        { text: "Daft Punk", navigationEndpoint: page("UCRr1xG_2WIDs18a6cIiCxeA", "ARTIST") },
+        { text: ", " },
+        { text: "Pharrell Williams", navigationEndpoint: page("UCJw8VyO6e3v6S0327AsgwcQ", "ARTIST") },
+        { text: " • " },
+        { text: "Random Access Memories", navigationEndpoint: page("MPREb_K8qWMWVqXGi", "ALBUM") },
+        { text: " • " },
+        { text: "6:10" },
       ],
+      [{ text: "1.9B plays" }],
+    ].map((runs) => ({ musicResponsiveListItemFlexColumnRenderer: { text: { runs } } })),
+    playlistItemData: { videoId: "4D7u5KF7SP8" },
+  },
+};
+
+function page(browseId: string, kind: string) {
+  const browseEndpointContextMusicConfig = { pageType: `MUSIC_PAGE_TYPE_${kind}` };
+  return { browseEndpoint: { browseId, browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig } } };
+}
+
+/** The real catalog over canned replies: the page's HTML, then InnerTube JSON. */
+function catalogAnswering(rows: unknown[]): YouTubeMusicCatalog {
+  const results = {
+    contents: {
+      tabbedSearchResultsRenderer: {
+        tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: rows } }] } } } }],
+      },
+    },
+  };
+  return new YouTubeMusicCatalog({
+    session: {
+      cookies: async () => new Map(),
+      fetch: async (url) => (url.includes("/youtubei/") ? Response.json(results) : new Response("<html></html>")),
+    },
+  });
+}
+
+describe("youtube-music-catalog search", () => {
+  it("reads the song rows of a results page", async () => {
+    const [track, ...rest] = await catalogAnswering([songRow]).searchTracks("get lucky");
+    expect(rest).toEqual([]);
+    expect(track).toMatchObject({
+      id: "youtube-music:4D7u5KF7SP8",
+      title: "Get Lucky",
+      artists: [{ name: "Daft Punk" }, { name: "Pharrell Williams" }],
+      album: "Random Access Memories",
+      durationMs: 370_000,
+      artwork: { url: "https://yt3.googleusercontent.com/cover=w544-h544-l90-rj" },
+      source: { providerItemId: "4D7u5KF7SP8" },
     });
-    expect(hit).not.toBeNull();
-    expect(hit!.videoId).toBe("abc123");
-    expect(hit!.title).toBe("Song Title");
-    expect(hit!.durationMs).toBe(213000);
-    expect(bestThumb(hit!.thumbnails!).url).toBe("https://i/large.jpg");
   });
 
-  it("returns null without a video id", () => {
-    expect(normalizeHit({ title: "x" })).toBeNull();
+  it("fails rather than finding nothing when the rows have changed shape", async () => {
+    const changed = { musicResponsiveListItemRenderer: { headline: { content: "Get Lucky" } } };
+    await expect(catalogAnswering([changed]).searchTracks("get lucky")).rejects.toThrow("couldn't read");
+    expect(await catalogAnswering([]).searchTracks("get lucky")).toEqual([]);
   });
 });
 
@@ -66,10 +116,14 @@ describe("youtube-music adapter", () => {
     availability: "unknown",
   };
 
+  /** The parts of a catalog a search never touches. */
+  const unused = { query: async () => ({ sections: [] }), signedIn: async () => false };
+
   it("delegates to the injected catalog and returns TrackRefs", async () => {
     const calls: string[] = [];
     const adapter = new YouTubeMusicAdapter({
       catalog: {
+        ...unused,
         searchTracks: async (q) => {
           calls.push(q);
           return [hit];
@@ -82,17 +136,16 @@ describe("youtube-music adapter", () => {
     await adapter.dispose();
   });
 
-  it("wraps catalog failures with the real cause", async () => {
+  it("reports a catalog failure as it is", async () => {
     const adapter = new YouTubeMusicAdapter({
       catalog: {
+        ...unused,
         searchTracks: async () => {
-          throw new Error("innertube exploded");
+          throw new Error("Can't reach YouTube Music.");
         },
       },
     });
-    await expect(adapter.search("x")).rejects.toThrow(
-      "YouTube Music search failed: innertube exploded",
-    );
+    await expect(adapter.search("x")).rejects.toThrow("Can't reach YouTube Music.");
     await adapter.dispose();
   });
 
@@ -100,6 +153,7 @@ describe("youtube-music adapter", () => {
     let called = false;
     const adapter = new YouTubeMusicAdapter({
       catalog: {
+        ...unused,
         searchTracks: async () => {
           called = true;
           return [];
@@ -111,7 +165,7 @@ describe("youtube-music adapter", () => {
     await adapter.dispose();
   });
 
-  it("starts the reloaded view at the saved volume and reports a pre-roll as buffering", async () => {
+  it("starts the reloaded view at the saved volume, and the song only after its pre-roll", async () => {
     const adapter = new YouTubeMusicAdapter();
     const events: AdapterEvent[] = [];
     const attempts: { muted: boolean; command: string }[] = [];
@@ -131,7 +185,7 @@ describe("youtube-music adapter", () => {
             bootId = "reloaded";
             return "reloading";
           }
-          return { bootId, generationId: 2, state: "buffering", positionMs: 0 };
+          return { bootId, generationId: 2, state: "buffering", ad: true, positionMs: 0, durationMs: 0 };
         },
       },
     });
@@ -146,9 +200,14 @@ describe("youtube-music adapter", () => {
       command: 'window.__cadenceCtl.play(...["abc123",0,2,0])',
     })));
     expect(muted).toBe(false);
-    expect(events.filter((event) => event.kind === "started" || event.kind === "state")).toEqual([
+    const steps = () => events.filter((event) => event.kind === "started" || event.kind === "state");
+    expect(steps()).toEqual([{ kind: "state", generationId: 2, status: "buffering" }]);
+    (adapter as unknown as { onPageEvent(name: string, data: unknown): void }).onPageEvent("playerState", {
+      bootId, generationId: 2, state: "playing", ad: false, positionMs: 0, durationMs: 214_000,
+    });
+    expect(steps().slice(1)).toEqual([
       { kind: "started", generationId: 2, durationMs: 213_000 },
-      { kind: "state", generationId: 2, status: "buffering" },
+      { kind: "state", generationId: 2, status: "playing" },
     ]);
     await adapter.dispose();
   });

@@ -54,7 +54,6 @@ fn spa_format(kind: PcmKind) -> spa::param::audio::AudioFormat {
 /// Channel ordinals from `spa_audio_channel` (spa/param/audio/raw.h) —
 /// libspa doesn't re-export a typed constant for them.
 
-
 pub struct PipeWireCaps {
     /// Node id of an explicitly chosen sink (set_device) — passed to
     /// connect() so the graph links us to that node directly.
@@ -115,8 +114,7 @@ fn with_core<R>(f: impl FnOnce(&pw::core::CoreRc) -> Result<R>) -> Result<R> {
     tl.start();
     let r = (|| {
         let _guard = tl.lock();
-        let ctx = pw::context::ContextRc::new(&tl, None)
-            .map_err(|e| anyhow!("context: {e}"))?;
+        let ctx = pw::context::ContextRc::new(&tl, None).map_err(|e| anyhow!("context: {e}"))?;
         let core = ctx.connect_rc(None).map_err(|e| anyhow!("connect: {e}"))?;
         f(&core)
     })();
@@ -173,9 +171,8 @@ fn enumerate_sinks() -> Result<(Vec<(u32, String)>, Option<String>)> {
                 _listener: pw::metadata::MetadataListener,
                 _proxy: pw::metadata::Metadata,
             }
-            let meta_slot: std::rc::Rc<
-                std::cell::RefCell<Option<MetaBind>>,
-            > = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let meta_slot: std::rc::Rc<std::cell::RefCell<Option<MetaBind>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
             let ms = std::rc::Rc::clone(&meta_slot);
             let reg_listener = reg
                 .add_listener_local()
@@ -184,17 +181,13 @@ fn enumerate_sinks() -> Result<(Vec<(u32, String)>, Option<String>)> {
                         // The `default` metadata object holds the session's
                         // default.audio.sink — bind it and read the
                         // property (dispatched before our sync's done).
-                        let is_default_meta = obj
-                            .props
-                            .as_deref()
-                            .and_then(|p| p.get("metadata.name"))
-                            == Some("default");
+                        let is_default_meta =
+                            obj.props.as_deref().and_then(|p| p.get("metadata.name"))
+                                == Some("default");
                         if !is_default_meta {
                             return;
                         }
-                        let Ok(md) = reg2
-                            .bind::<pw::metadata::Metadata, _>(obj)
-                        else {
+                        let Ok(md) = reg2.bind::<pw::metadata::Metadata, _>(obj) else {
                             return;
                         };
                         let dnc = Arc::clone(&dn);
@@ -362,8 +355,7 @@ impl DeviceCaps for PipeWireCaps {
                 channels: 2,
             })
             .collect();
-        *self.list_cache.lock().unwrap() =
-            Some((std::time::Instant::now(), v.clone()));
+        *self.list_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
         v
     }
 
@@ -479,12 +471,7 @@ impl PipeWireCaps {
         let inflight = Arc::new(std::sync::atomic::AtomicU64::new(0));
         // Spawn before the thread loop; FeedGuard::drop stops+joins on
         // every subsequent failure path.
-        let (cons, feed) = spawn_feed(
-            &core,
-            pull,
-            capacity,
-            neg.channels as usize,
-        )?;
+        let (cons, feed) = spawn_feed(&core, pull, capacity, neg.channels as usize)?;
         let staged_c = cons.clone();
         let staged_ch = neg.channels as usize;
         let staged: Box<dyn Fn() -> u64 + Send + Sync> =
@@ -613,8 +600,9 @@ impl PipeWireCaps {
             .map_err(|e| anyhow!("format pod serialize: {e:?}"))?
             .0
             .into_inner();
-            let mut params = [spa::pod::Pod::from_bytes(&pod_bytes)
-                .ok_or_else(|| anyhow!("format pod parse"))?];
+            let mut params =
+                [spa::pod::Pod::from_bytes(&pod_bytes)
+                    .ok_or_else(|| anyhow!("format pod parse"))?];
             // A specific sink targets by node id — direct, no reliance
             // on the session manager honoring target.object (its
             // autoconnect would otherwise pick the default).
@@ -785,18 +773,13 @@ fn fill<T: PcmSample>(stream: &pw::stream::Stream, feed: &mut Feed<T>) {
             feed.inflight.store(frames as u64, Ordering::Release);
             // PW buffers are aligned to cpu.max-align — safe to cast.
             let out = unsafe {
-                std::slice::from_raw_parts_mut(
-                    slice.as_mut_ptr() as *mut T,
-                    frames * feed.channels,
-                )
+                std::slice::from_raw_parts_mut(slice.as_mut_ptr() as *mut T, frames * feed.channels)
             };
             let got = feed.cons.read(out);
             out[got..].fill(T::default());
             // `read` counts SAMPLES — the monitor wants frames.
-            feed.inflight.store(
-                got as u64 / feed.channels.max(1) as u64,
-                Ordering::Release,
-            );
+            feed.inflight
+                .store(got as u64 / feed.channels.max(1) as u64, Ordering::Release);
             frames * stride
         }
         None => 0,
@@ -849,9 +832,10 @@ unsafe extern "C" fn drain_barrier_cb(
     ud: *mut std::ffi::c_void,
 ) -> std::os::raw::c_int {
     let u = Box::from_raw(ud as *mut BarrierUd);
-    u.barrier
-        .settled
-        .store(u.barrier.drained_seq.load(Ordering::Acquire), Ordering::Release);
+    u.barrier.settled.store(
+        u.barrier.drained_seq.load(Ordering::Acquire),
+        Ordering::Release,
+    );
     u.barrier.dispatched.store(u.req_id, Ordering::Release);
     0
 }
@@ -941,8 +925,7 @@ impl PipeWireSink {
                 return None;
             }
             let lp = (*l).loop_;
-            let methods =
-                (*lp).iface.cb.funcs as *const spa::sys::spa_loop_methods;
+            let methods = (*lp).iface.cb.funcs as *const spa::sys::spa_loop_methods;
             let invoke = (*methods).invoke?;
             let ud = Box::into_raw(Box::new(BarrierUd {
                 barrier: Arc::clone(&self.barrier),
@@ -968,7 +951,6 @@ impl PipeWireSink {
         self.stream.flush(true).ok()?;
         Some(tag)
     }
-
 }
 
 impl Sink for PipeWireSink {
@@ -1148,7 +1130,6 @@ impl Drop for PipeWireSink {
     }
 }
 
-
 #[cfg(test)]
 mod layout_tests {
     use super::*;
@@ -1164,11 +1145,14 @@ mod layout_tests {
         // Even a 16-bit source needs fractional bits after volume or DSP.
         // Negotiation must not force the final output back onto its grid.
         for depth in [8, 16, 24, 32] {
-            assert_eq!(caps.accepts(44_100, 2, BitDepth::Int(depth)), Some(PcmKind::S32));
+            assert_eq!(
+                caps.accepts(44_100, 2, BitDepth::Int(depth)),
+                Some(PcmKind::S32)
+            );
         }
         assert_eq!(caps.accepts(44_100, 2, BitDepth::Float), Some(PcmKind::F32));
     }
-    
+
     fn resolve_positions_ref(neg: &Negotiated) -> Vec<u32> {
         neg.positions.clone().unwrap()
     }
@@ -1191,7 +1175,15 @@ mod layout_tests {
         let p = resolve_positions_ref(&neg(7, Some("6.1")));
         assert_eq!(
             &p[..7],
-            &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::FC, crate::sink::chan::LFE, crate::sink::chan::RC, crate::sink::chan::SL, crate::sink::chan::SR]
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::FC,
+                crate::sink::chan::LFE,
+                crate::sink::chan::RC,
+                crate::sink::chan::SL,
+                crate::sink::chan::SR
+            ]
         );
     }
 
@@ -1202,24 +1194,62 @@ mod layout_tests {
         let p = resolve_positions_ref(&neg(7, None));
         assert_eq!(
             &p[..7],
-            &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::FC, crate::sink::chan::LFE, crate::sink::chan::RC, crate::sink::chan::SL, crate::sink::chan::SR]
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::FC,
+                crate::sink::chan::LFE,
+                crate::sink::chan::RC,
+                crate::sink::chan::SL,
+                crate::sink::chan::SR
+            ]
         );
         // ffmpeg 5.1 uses BACK pairs; only "5.1(side)" uses SL/SR.
         let s51 = resolve_positions_ref(&neg(6, Some("5.1")));
         assert_eq!(
             &s51[..6],
-            &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::FC, crate::sink::chan::LFE, crate::sink::chan::RL, crate::sink::chan::RR]
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::FC,
+                crate::sink::chan::LFE,
+                crate::sink::chan::RL,
+                crate::sink::chan::RR
+            ]
         );
         let s51s = resolve_positions_ref(&neg(6, Some("5.1(side)")));
         assert_eq!(
             &s51s[..6],
-            &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::FC, crate::sink::chan::LFE, crate::sink::chan::SL, crate::sink::chan::SR]
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::FC,
+                crate::sink::chan::LFE,
+                crate::sink::chan::SL,
+                crate::sink::chan::SR
+            ]
         );
         // 4.0 declared (FL FR FC BC) beats the quad count guess.
         let q = resolve_positions_ref(&neg(4, Some("4.0")));
-        assert_eq!(&q[..4], &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::FC, crate::sink::chan::RC]);
+        assert_eq!(
+            &q[..4],
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::FC,
+                crate::sink::chan::RC
+            ]
+        );
         let quad = resolve_positions_ref(&neg(4, None));
-        assert_eq!(&quad[..4], &[crate::sink::chan::FL, crate::sink::chan::FR, crate::sink::chan::RL, crate::sink::chan::RR]);
+        assert_eq!(
+            &quad[..4],
+            &[
+                crate::sink::chan::FL,
+                crate::sink::chan::FR,
+                crate::sink::chan::RL,
+                crate::sink::chan::RR
+            ]
+        );
     }
 
     /// Fusion V1: mono must label MONO, not FC — an FC source is mixed

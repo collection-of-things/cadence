@@ -1,0 +1,29 @@
+[package]
+name = "cadence-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+bytes.workspace = true
+cadence-protocol.workspace = true
+cadence-settings.workspace = true
+constant_time_eq = "0.6.2"
+futures-util.workspace = true
+getrandom = "0.4.4"
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
+if-addrs = "0.16.0"
+mdns-sd = { version = "0.23.0", default-features = false }
+parking_lot.workspace = true
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "0.11.3", default-features = false }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "time"] }
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }

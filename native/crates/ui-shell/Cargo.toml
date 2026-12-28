@@ -1,0 +1,15 @@
+[package]
+name = "cadence-ui-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-glass.workspace = true
+cadence-protocol.workspace = true
+cadence-ui.workspace = true
+cadence-widgets.workspace = true
+rune.workspace = true
+
+[dev-dependencies]
+cadence-mock.workspace = true

@@ -40,7 +40,13 @@ pub fn plan(
     if src_rate == out_rate {
         (ResamplePlan::Passthrough, false)
     } else {
-        (ResamplePlan::Resample { from: src_rate, to: out_rate }, false)
+        (
+            ResamplePlan::Resample {
+                from: src_rate,
+                to: out_rate,
+            },
+            false,
+        )
     }
 }
 
@@ -181,7 +187,13 @@ mod tests {
     #[test]
     fn decision_fidelity_without_device_support_resamples() {
         let (p, bypass) = plan(96000, 48000, true, false);
-        assert_eq!(p, ResamplePlan::Resample { from: 96000, to: 48000 });
+        assert_eq!(
+            p,
+            ResamplePlan::Resample {
+                from: 96000,
+                to: 48000
+            }
+        );
         assert!(!bypass);
     }
 
@@ -195,14 +207,25 @@ mod tests {
     #[test]
     fn decision_different_rates_resamples() {
         let (p, _) = plan(44100, 48000, false, false);
-        assert_eq!(p, ResamplePlan::Resample { from: 44100, to: 48000 });
+        assert_eq!(
+            p,
+            ResamplePlan::Resample {
+                from: 44100,
+                to: 48000
+            }
+        );
     }
 
     /// The total output must be exactly the source duration at the output
     /// rate — the tail flush emits the whole filter tail, nothing more.
     #[test]
     fn resampled_output_length_is_exact() {
-        for (from, to) in [(44100u32, 48000u32), (96000, 48000), (48000, 44100), (192000, 48000)] {
+        for (from, to) in [
+            (44100u32, 48000u32),
+            (96000, 48000),
+            (48000, 44100),
+            (192000, 48000),
+        ] {
             let n_in = from as usize / 4; // 250ms
             let input: Vec<f32> = (0..n_in)
                 .map(|i| (2.0 * std::f64::consts::PI * 440.0 * i as f64 / from as f64).sin() as f32)
@@ -326,10 +349,7 @@ mod tests {
         // Zero-crossing count in the steady-state middle (skip edges where
         // the resampler's ramp transient lives).
         let mid = &out[512..out.len() - 512];
-        let crossings = mid
-            .windows(2)
-            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
-            .count();
+        let crossings = mid.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         let expected_x = 440 * mid.len() / to as usize;
         assert!(
             (crossings as i64 - expected_x as i64).abs() <= 2,

@@ -7,6 +7,12 @@ use std::sync::Arc;
 
 pub const FFT_BANDS: usize = 48;
 const WINDOW: usize = 2048;
+
+/// How many samples one analysis looks at. Twice as many for twice the rate, or it would look at half as
+/// much of the music and tell its lowest notes half as well apart.
+fn window_for(rate: u32) -> usize {
+    WINDOW << (rate as f32 / 48_000.0).log2().round().clamp(0.0, 3.0) as u32
+}
 const FMIN: f64 = 20.0;
 const FMAX: f64 = 20000.0;
 
@@ -24,10 +30,11 @@ pub fn band_edges() -> [f64; FFT_BANDS + 1] {
 /// Map each output band to an FFT bin range [lo, hi) for `rate`.
 /// Bands narrower than one bin still get at least one bin.
 pub fn band_bin_ranges(rate: u32) -> [(usize, usize); FFT_BANDS] {
-    let df = rate as f64 / WINDOW as f64;
+    let window = window_for(rate);
+    let df = rate as f64 / window as f64;
     let edges = band_edges();
     let mut out = [(0usize, 0usize); FFT_BANDS];
-    let npos = WINDOW / 2;
+    let npos = window / 2;
     for i in 0..FFT_BANDS {
         let lo = (edges[i] / df).floor() as usize;
         let hi = (edges[i + 1] / df).ceil() as usize;
@@ -55,20 +62,21 @@ pub struct FftFrame {
 
 impl FftAnalyzer {
     pub fn new(rate: u32) -> Self {
+        let size = window_for(rate);
         let mut planner = rustfft::FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(WINDOW);
-        let window: Vec<f32> = (0..WINDOW)
+        let fft = planner.plan_fft_forward(size);
+        let window: Vec<f32> = (0..size)
             .map(|i| {
                 // Hann
-                0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / WINDOW as f32).cos()
+                0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / size as f32).cos()
             })
             .collect();
         FftAnalyzer {
             fft,
             window,
             bins: band_bin_ranges(rate),
-            pending: VecDeque::with_capacity(WINDOW * 2),
-            scratch: vec![Complex32::ZERO; WINDOW],
+            pending: VecDeque::with_capacity(size * 2),
+            scratch: vec![Complex32::ZERO; size],
         }
     }
 
@@ -82,22 +90,29 @@ impl FftAnalyzer {
     /// lets the caller pay for `frame` only when it will emit.
     pub fn feed_latest(&mut self, samples: &[f32]) {
         self.pending.extend(samples.iter().copied());
-        let excess = self.pending.len().saturating_sub(WINDOW);
+        let excess = self.pending.len().saturating_sub(self.window.len());
         self.pending.drain(..excess);
     }
 
     /// Analyse the oldest full window, if one is queued.
     pub fn frame(&mut self) -> Option<FftFrame> {
-        if self.pending.len() < WINDOW {
+        let frame = self.peek()?;
+        self.pending.drain(..self.window.len());
+        Some(frame)
+    }
+
+    /// Analyse the oldest full window and keep it, so that the next one may overlap it.
+    pub fn peek(&mut self) -> Option<FftFrame> {
+        if self.pending.len() < self.window.len() {
             return None;
         }
+        let size = self.window.len();
         let peak = self
             .pending
             .iter()
-            .take(WINDOW)
+            .take(size)
             .fold(0f32, |a, s| a.max(s.abs()));
-        for i in 0..WINDOW {
-            let s = self.pending.pop_front().unwrap_or(0.0);
+        for (i, s) in self.pending.iter().take(size).enumerate() {
             self.scratch[i] = Complex32::new(s * self.window[i], 0.0);
         }
         self.fft.process(&mut self.scratch);
@@ -112,7 +127,7 @@ impl FftAnalyzer {
                 }
             }
             // dBFS-ish: full-scale sine -> ~0dB after window/length normalization.
-            let norm = mag * 2.0 / (WINDOW as f32 * 0.5); // compensate Hann coherent gain
+            let norm = mag * 2.0 / (size as f32 * 0.5); // compensate Hann coherent gain
             let db = 20.0 * norm.max(1e-6).log10();
             bands[i] = db.clamp(-100.0, 0.0);
         }

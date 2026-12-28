@@ -25,6 +25,12 @@ function watchQuit(): void {
   });
 }
 
+/** The native host's sidecar hides itself between sign-ins, and a hidden
+ * app's windows stay out of sight however they are shown. */
+function unhideApp(): void {
+  if (process.platform === "darwin" && app.isHidden()) app.show();
+}
+
 // Works under both the bundled CJS build (tsup emits __dirname) and ESM.
 const moduleDir =
   typeof __dirname === "string"
@@ -48,6 +54,25 @@ export interface ProviderSessionOptions {
   onEvent?: (event: { name: string; data: unknown }) => void;
 }
 
+export interface SignInWindowOptions {
+  url: string;
+  title: string;
+  /** Whether an address is where signing in ends. */
+  isDone: (url: string) => boolean;
+  /** Signing in reached its end. The window is already hidden. */
+  onDone: () => void;
+  /** The listener closed the window first. */
+  onClosed: () => void;
+}
+
+export interface SignInWindow {
+  /** Resolves once the first page is up; rejects when it can't be reached. */
+  loaded: Promise<void>;
+  /** Bring it to the front. */
+  show(): void;
+  close(): void;
+}
+
 /** Which hosts a given provider partition may navigate/popup to. */
 function hostAllowedFor(partition: string, hostname: string): boolean {
   if (partition.includes("apple")) {
@@ -58,7 +83,9 @@ function hostAllowedFor(partition: string, hostname: string): boolean {
       hostname.endsWith(".youtube.com") ||
       hostname === "youtube.com" ||
       hostname.endsWith(".google.com") ||
-      hostname.endsWith(".googleusercontent.com")
+      hostname.endsWith(".googleusercontent.com") ||
+      // Signing in passes through the listener's own country: accounts.google.co.in.
+      /^accounts\.google\.(?:com?\.)?[a-z]{2}$/.test(hostname)
     );
   }
   if (partition.includes("spotify")) {
@@ -119,13 +146,16 @@ export class ProviderSession {
           autoplayPolicy: "no-user-gesture-required",
         },
       });
+      if (process.env.CADENCE_SILENT === "1") {
+        win.webContents.setAudioMuted(true);
+      }
 
       // Route provider events posted through the preload bridge — only from
       // frames inside the provider's own host family.
       win.webContents.on("ipc-message", (e, channel, name, data) => {
         if (channel !== "cadence:provider-event") return;
         const frameUrl = e.senderFrame?.url ?? "";
-        if (!frameUrl || !hostAllowed(frameUrl)) return;
+        if (!frameUrl || !this.hostAllowed(frameUrl)) return;
         const evt = { name: String(name), data };
         for (const l of this.listeners) l(evt);
       });
@@ -149,72 +179,20 @@ export class ProviderSession {
       }
 
       // Keep the provider page inside its own service: sign-in popups and
-      // navigations may only go to the provider's family of hosts.
-      const hostAllowed = (raw: string): boolean => {
-        try {
-          const u = new URL(raw);
-          return u.protocol === "https:" && hostAllowedFor(this.partition, u.hostname);
-        } catch {
-          return false;
-        }
-      };
-      win.webContents.on("will-navigate", (event, url) => {
-        if (!hostAllowed(url)) event.preventDefault();
-      });
-      // Server redirects bypass will-navigate — check those too. A
+      // navigations may only go to the provider's family of hosts. A
       // post-redirect landed outside the family gets rolled back.
-      win.webContents.on("will-redirect", (event, url) => {
-        if (!hostAllowed(url)) event.preventDefault();
-      });
+      this.keepInside(win.webContents);
       let rollbackCount = 0;
       win.webContents.on("did-navigate", (_e, url) => {
-        if (!hostAllowed(url)) {
+        if (!this.hostAllowed(url)) {
           if (rollbackCount++ >= 3) return; // offline error pages — don't loop
           setTimeout(() => (rollbackCount = 0), 30_000);
           void win.webContents.loadURL(this.opts.url).catch(() => undefined);
         }
       });
-      win.webContents.setWindowOpenHandler(({ url }) => {
-        if (!hostAllowed(url)) return { action: "deny" };
-        // Provider sign-in popups must open in the same account partition.
-        return { action: "allow", overrideBrowserWindowOptions: { show: true } };
-      });
-      // Sign-in popups get their own windows — keep those inside the
-      // provider's hosts too. Recursive: grandchildren get the same guards
-      // and the same lifecycle tracking.
-      const trackPopup = (win2: BrowserWindow) => {
-        this.popups.add(win2);
-        for (const l of this.popupOpenedListeners) l();
-        win2.on("closed", () => {
-          this.popups.delete(win2);
-          for (const l of this.popupClosedListeners) l();
-        });
-      };
-      const guardPopup = (wc: WebContents) => {
-        wc.on("will-navigate", (event, url) => {
-          if (!hostAllowed(url)) event.preventDefault();
-        });
-        wc.on("will-redirect", (event, url) => {
-          if (!hostAllowed(url)) event.preventDefault();
-        });
-        wc.setWindowOpenHandler(({ url }) =>
-          hostAllowed(url)
-            ? { action: "allow", overrideBrowserWindowOptions: { show: true } }
-            : { action: "deny" },
-        );
-        wc.on("did-create-window", (grand) => {
-          guardPopup(grand.webContents);
-          trackPopup(grand);
-        });
-      };
-      win.webContents.on("did-create-window", (child) => {
-        guardPopup(child.webContents);
-        trackPopup(child);
-      });
-
-      // The sign-in view is this same window, revealed. A user closing it
-      // must not destroy the playback page (and the in-memory sign-in with
-      // it) — hide it instead. Quit and our own teardown (destroy()) are
+      // A provider that signs in inside this same window reveals it. A user
+      // closing it must not destroy the playback page (and the in-memory
+      // sign-in with it) — hide it instead. Quit and our own teardown (destroy()) are
       // unaffected: destroy() emits no 'close'.
       watchQuit();
       win.on("close", (event) => {
@@ -249,6 +227,120 @@ export class ProviderSession {
     } finally {
       if (this.readyPromise === pending) this.readyPromise = null;
     }
+  }
+
+  private hostAllowed(raw: string): boolean {
+    try {
+      const u = new URL(raw);
+      return u.protocol === "https:" && hostAllowedFor(this.partition, u.hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Hold a page and every popup it opens to the provider's own hosts.
+   * Recursive: grandchildren get the same guards and lifecycle tracking. */
+  private keepInside(wc: WebContents): void {
+    wc.on("will-navigate", (event, url) => {
+      if (!this.hostAllowed(url)) event.preventDefault();
+    });
+    // Server redirects bypass will-navigate — check those too.
+    wc.on("will-redirect", (event, url) => {
+      if (!this.hostAllowed(url)) event.preventDefault();
+    });
+    // Popups open in the same account partition.
+    wc.setWindowOpenHandler(({ url }) =>
+      this.hostAllowed(url)
+        ? { action: "allow", overrideBrowserWindowOptions: { show: true } }
+        : { action: "deny" },
+    );
+    wc.on("did-create-window", (child) => {
+      this.keepInside(child.webContents);
+      this.trackPopup(child);
+    });
+  }
+
+  private trackPopup(win: BrowserWindow): void {
+    unhideApp();
+    this.popups.add(win);
+    for (const l of this.popupOpenedListeners) l();
+    win.on("closed", () => {
+      this.popups.delete(win);
+      for (const l of this.popupClosedListeners) l();
+    });
+  }
+
+  /**
+   * Open the provider's sign-in page in a window of its own, beside the
+   * hidden playback view. Both share the partition, so the login the window
+   * ends with is the one playback and the catalog use.
+   */
+  openSignIn(opts: SignInWindowOptions): SignInWindow {
+    const win = new BrowserWindow({
+      show: false,
+      width: 520,
+      height: 720,
+      title: opts.title,
+      webPreferences: {
+        session: session.fromPartition(this.partition),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    this.keepInside(win.webContents);
+    this.trackPopup(win);
+    // The window is named for what it is for, not for each page on the way.
+    win.on("page-title-updated", (event) => event.preventDefault());
+    const show = (): void => {
+      if (win.isDestroyed()) return;
+      unhideApp();
+      win.show();
+      win.focus();
+    };
+    let landed = false;
+    const conceal = (url: string): void => {
+      if (opts.isDone(url) && !win.isDestroyed()) win.hide();
+    };
+    win.webContents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame) conceal(details.url);
+    });
+    win.webContents.on("will-redirect", (details) => {
+      if (details.isMainFrame) conceal(details.url);
+    });
+    win.webContents.on("did-navigate", (_e, url) => {
+      if (landed || !opts.isDone(url)) return;
+      landed = true;
+      opts.onDone();
+    });
+    win.on("closed", () => {
+      if (!landed) opts.onClosed();
+    });
+    const loaded = win.loadURL(opts.url).then(
+      () => undefined,
+      (e: Error & { code?: string }) => {
+        // A redirect or the listener moving on replaces the first load.
+        if (e.code === "ERR_ABORTED" || win.isDestroyed()) return;
+        landed = true; // failed, not cancelled
+        win.destroy();
+        throw e;
+      },
+    );
+    return {
+      loaded,
+      show: () => {
+        if (!landed) show();
+      },
+      close: () => {
+        landed = true;
+        if (!win.isDestroyed()) win.destroy();
+      },
+    };
+  }
+
+  /** Load the provider page again in the same view, for a new account. */
+  reload(): void {
+    this.liveWindow()?.webContents.loadURL(this.opts.url).catch(() => undefined);
   }
 
   /** Run a command inside the page world. Serialized + validated strings only. */
@@ -324,25 +416,49 @@ export class ProviderSession {
   focusPopup(): boolean {
     const last = [...this.popups].at(-1);
     if (!last || last.isDestroyed()) return false;
+    unhideApp();
     last.show();
     last.focus();
     return true;
   }
 
-  /**
-   * Cookie header for the provider origin, so catalog clients (InnerTube,
-   * MusicKit) can share the login the view established. Reads the partition
-   * session — no live view required. Returns undefined when no cookies are
-   * stored or the read fails; callers treat that as anonymous access.
-   */
-  async cookieHeader(): Promise<string | undefined> {
+  /** The partition's cookies for the provider's own address, by name. No
+   * live view required; a failed read counts as holding none. */
+  async cookies(): Promise<ReadonlyMap<string, string>> {
+    try {
+      const cookies = await session.fromPartition(this.partition).cookies.get({ url: this.opts.url });
+      return new Map(cookies.map((c) => [c.name, c.value]));
+    } catch {
+      return new Map();
+    }
+  }
+
+  /** `fetch` as the provider page would: its cookies go out, and the ones
+   * the provider renews are kept. */
+  fetch(url: string, init: RequestInit = {}): Promise<Response> {
+    return session.fromPartition(this.partition).fetch(url, { ...init, credentials: "include" });
+  }
+
+  private originRules = new Set<string>();
+
+  /** Attach an `Origin` header on outgoing requests matching `urlPattern`
+   * when none is set, so main-process `fetch()` avoids a CORS preflight
+   * while still satisfying servers that check `Origin`. Idempotent. */
+  ensureOriginHeader(urlPattern: string, origin: string): void {
+    const key = `${urlPattern}|${origin}`;
+    if (this.originRules.has(key)) return;
+    this.originRules.add(key);
     try {
       const ses = session.fromPartition(this.partition);
-      const cookies = await ses.cookies.get({ url: this.opts.url });
-      if (!cookies.length) return undefined;
-      return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      ses.webRequest.onBeforeSendHeaders({ urls: [urlPattern] }, (details, callback) => {
+        const headers = details.requestHeaders;
+        if (!Object.keys(headers).some((k) => k.toLowerCase() === "origin")) {
+          headers.Origin = origin;
+        }
+        callback({ requestHeaders: headers });
+      });
     } catch {
-      return undefined;
+      /* session unavailable in unit tests */
     }
   }
 
@@ -428,13 +544,14 @@ export class ProviderSession {
   /** Hard mute the page — real silence even if JS-level pause fails. */
   setAudioMuted(muted: boolean): void {
     if (this.win !== null && !this.win.webContents.isDestroyed()) {
-      this.win.webContents.setAudioMuted(muted);
+      this.win.webContents.setAudioMuted(muted || process.env.CADENCE_SILENT === "1");
     }
   }
 
   /** Show the view (sign-in flow). Caller decides how to surface it. */
   reveal(): void {
     const win = this.liveWindow();
+    unhideApp();
     win?.show();
     win?.focus();
   }

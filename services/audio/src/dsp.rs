@@ -39,8 +39,7 @@ impl Biquad {
     #[inline]
     fn tick(&mut self, ch: usize, x: f32) -> f32 {
         let z = &mut self.z[ch];
-        let y = self.b0 * x + self.b1 * z[0] + self.b2 * z[1] - self.a1 * z[2]
-            - self.a2 * z[3];
+        let y = self.b0 * x + self.b1 * z[0] + self.b2 * z[1] - self.a1 * z[2] - self.a2 * z[3];
         z[1] = z[0];
         z[0] = x;
         z[3] = z[2];
@@ -175,7 +174,11 @@ mod tests {
             x[i * 2] = (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48000.0).sin() as f32;
         }
         dsp.apply(&mut x);
-        let right_max = x.iter().skip(1).step_by(2).fold(0f32, |a, b| a.max(b.abs()));
+        let right_max = x
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0f32, |a, b| a.max(b.abs()));
         assert_eq!(right_max, 0.0);
     }
 }

@@ -12,8 +12,9 @@
 //! drops/opens sinks outside the lock), so the callback's worst-case wait is
 //! one brief critical section — bounded, documented, non-allocating.
 
-use crate::decode::{AudioInfo, BitDepth, DecodeRequest, Decoder, FfmpegDecoder, PcmKind};
+use crate::decode::{AudioInfo, BitDepth, DecodeRequest, Decoder, PcmKind};
 use crate::dsp::Dsp;
+use crate::events::{EngineEvent, EventSink};
 use crate::fft::FftAnalyzer;
 use crate::resample::{plan as resample_plan, ResamplePlan, StreamingResampler};
 use crate::ringbuf::{self, Consumer, Producer};
@@ -58,7 +59,9 @@ impl PlayState {
 
 #[derive(Debug, Clone)]
 pub enum SourceSpec {
-    File { path: PathBuf },
+    File {
+        path: PathBuf,
+    },
     /// PCM pushed by the coordinator via audio.feed after audio.load.
     PcmStream {
         sample_rate_hz: u32,
@@ -94,16 +97,27 @@ impl PipeReader {
             PipeReader::S32(c) => c.is_drained(),
         }
     }
+    fn coming_in(&self) -> Option<usize> {
+        match self {
+            PipeReader::F32(c) => c.coming_in(),
+            PipeReader::S32(c) => c.coming_in(),
+        }
+    }
     fn abort(&self) {
         match self {
             PipeReader::F32(c) => c.abort(),
             PipeReader::S32(c) => c.abort(),
         }
     }
+    fn wake_producer(&self) {
+        match self {
+            PipeReader::F32(c) => c.wake_producer(),
+            PipeReader::S32(c) => c.wake_producer(),
+        }
+    }
 }
 
-static NEXT_TRACK_INSTANCE: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static NEXT_TRACK_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Reader + track metadata carried through the render chain.
 struct TrackReader {
@@ -163,6 +177,9 @@ const MAX_CORE_EVENTS: usize = 64;
 /// unreachable in practice. The VecDeque is created with this capacity,
 /// so pushes below the cap never allocate on the callback thread.
 const MAX_RETIRED_READERS: usize = 8;
+/// How long playback has to be out of samples before it counts as buffering. A new track's first
+/// samples take some 25 ms, and reporting that gap made the play button flip back for a moment.
+const BUFFERING_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Rendered-sample dump: the callback taps f32 into a ring (drop-on-full);
 /// a writer thread does the file I/O so the callback never touches the
@@ -208,9 +225,7 @@ pub struct OutputCore {
     /// the audio callback is an RT violation, so advance_track moves
     /// ownership here instead and the monitor reclaims it off-thread.
     retired: VecDeque<TrackReader>,
-    /// a buffering notification is pending for the monitor thread
-    underrun: bool,
-    /// currently inside a stall episode (latch, avoids event spam)
+    /// The last render ran out of samples before its buffer was full.
     stalled: bool,
     /// bumped on every pull-side track boundary (promotion or end) —
     /// command paths use it to detect a boundary landing mid-respawn,
@@ -227,6 +242,9 @@ pub struct OutputCore {
     /// format that is about to change.
     rebuilding: bool,
     fft_tap: Producer<f32>,
+    /// Shared spectrum gate. When false the render path performs no FFT
+    /// copy at all; the monitor likewise skips analysis and emission.
+    spectrum_enabled: Arc<AtomicBool>,
     /// optional f32le dump tap of everything rendered (null-sink diagnostics)
     dump: Option<Dump>,
     /// reusable f32 scratch for pull_s16 (preallocated, grows once)
@@ -241,6 +259,8 @@ pub struct OutputCore {
     /// the core. Paused callbacks output silence WITHOUT draining the
     /// staging ring — the pre-pause tail plays on resume.
     pub paused_flag: Arc<AtomicBool>,
+    /// Sink threads with nothing to render, waiting for `wake_render`.
+    parked: Vec<std::thread::Thread>,
 }
 
 impl OutputCore {
@@ -249,10 +269,54 @@ impl OutputCore {
     pub fn flush_output(&self) {
         self.clear_epoch
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        for thread in &self.parked {
+            thread.unpark();
+        }
     }
 }
 
 impl OutputCore {
+    /// True while pulling would only produce silence that nothing waits for.
+    pub(crate) fn render_idle(&self) -> bool {
+        // Paused wins over a rebuild: a feeder must never stage silence
+        // ahead of the audio a resume is about to play.
+        self.paused
+            || (!self.rebuilding
+                && !self.ended_pending
+                && self.active.is_none()
+                && self.next.is_none())
+    }
+
+    /// Samples the live track has ready, while more of it is to come. `None` when the next pull needs no care.
+    pub(crate) fn coming_in(&self) -> Option<usize> {
+        let track = self.active.as_ref().filter(|_| !self.rebuilding)?;
+        track.pipe.coming_in()
+    }
+
+    /// Register the calling sink thread before it parks. Done under the
+    /// `core` lock, so a later `wake_render` cannot be missed.
+    pub(crate) fn park_render_thread(&mut self) {
+        let current = std::thread::current();
+        self.parked.retain(|t| t.id() != current.id());
+        self.parked.push(current);
+    }
+
+    fn wake_render(&mut self) {
+        for thread in self.parked.drain(..) {
+            thread.unpark();
+        }
+        if let Some(track) = self.active.as_ref() {
+            track.pipe.wake_producer();
+        }
+    }
+
+    #[inline]
+    fn write_fft_tap(&self, samples: &[f32]) {
+        if self.spectrum_enabled.load(Ordering::Acquire) {
+            let _ = self.fft_tap.write(samples);
+        }
+    }
+
     /// Fill `out` with f32 output samples. Hot path: pops ring, applies
     /// volume, taps FFT + dump rings (drop-on-full). No allocation and no
     /// blocking I/O — safe to call on the device callback thread. Zero-fills
@@ -288,17 +352,14 @@ impl OutputCore {
             if n == 0 {
                 if track.pipe.is_drained() {
                     match self.advance_track() {
-                        true => continue,  // gapless: keep filling
+                        true => continue, // gapless: keep filling
                         false => {
                             out[filled..].fill(0.0);
                             break;
                         }
                     }
                 }
-                if !self.stalled {
-                    self.stalled = true;
-                    self.underrun = true;
-                }
+                self.stalled = true;
                 out[filled..].fill(0.0);
                 break;
             } else {
@@ -307,7 +368,7 @@ impl OutputCore {
         }
         // FFT taps the source level BEFORE volume — muting or turning the
         // volume down must not starve the visualizer.
-        let _ = self.fft_tap.write(out);
+        self.write_fft_tap(out);
         let vol = self.volume;
         if (vol - 1.0).abs() > f32::EPSILON {
             for s in out.iter_mut() {
@@ -341,12 +402,13 @@ impl OutputCore {
                         for (i, sample) in chunk.iter().enumerate() {
                             tap[i] = *sample as f32 / 2147483648.0f32;
                         }
-                        let _ = self.fft_tap.write(&tap[..chunk.len()]);
+                        self.write_fft_tap(&tap[..chunk.len()]);
                         if (self.volume - 1.0).abs() > f32::EPSILON {
                             for sample in chunk {
                                 *sample = (*sample as f64 * volume)
                                     .round()
-                                    .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+                                    .clamp(i32::MIN as f64, i32::MAX as f64)
+                                    as i32;
                             }
                         }
                     }
@@ -356,7 +418,7 @@ impl OutputCore {
                     let mut tmp = [0f32; 2048];
                     let want = (out.len() - filled).min(tmp.len());
                     let got = c.read_aligned(&mut tmp[..want], ch as usize);
-                    let _ = self.fft_tap.write(&tmp[..got]);
+                    self.write_fft_tap(&tmp[..got]);
                     for i in 0..got {
                         // DSP and resampling may exceed unity. Attenuate
                         // before the only integer conversion, so representable
@@ -381,10 +443,7 @@ impl OutputCore {
                         }
                     }
                 }
-                if !self.stalled {
-                    self.stalled = true;
-                    self.underrun = true;
-                }
+                self.stalled = true;
                 out[filled..].fill(0);
                 break;
             } else {
@@ -396,7 +455,7 @@ impl OutputCore {
         let mut remaining = out.len() - filled;
         while remaining > 0 {
             let n = remaining.min(tap.len());
-            let _ = self.fft_tap.write(&tap[..n]);
+            self.write_fft_tap(&tap[..n]);
             remaining -= n;
         }
         if let Some(d) = &self.dump {
@@ -446,7 +505,10 @@ impl OutputCore {
         let decode_error = Arc::clone(&ended.decode_error);
         self.retire(ended);
         let can_promote = decode_error.get().is_none()
-            && self.next.as_ref().is_some_and(|next| next.decode_error.get().is_none());
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|next| next.decode_error.get().is_none());
         if can_promote {
             let next = self.next.take().unwrap();
             let gapless = next.ready.load(Ordering::Acquire) && !next.pipe.is_drained();
@@ -462,7 +524,6 @@ impl OutputCore {
             self.frames_played = 0;
             self.position_offset_ms = next.seek_offset_ms;
             self.active = Some(next);
-            self.underrun = false;
             true
         } else {
             self.ended_pending = true;
@@ -507,7 +568,6 @@ impl OutputCore {
         self.frames_played = 0;
         self.position_offset_ms = track.seek_offset_ms;
         self.stalled = false;
-        self.underrun = false;
         self.ended_pending = false;
         self.active = Some(track);
     }
@@ -530,7 +590,6 @@ impl OutputCore {
         self.frames_played = 0;
         self.position_offset_ms = 0;
         self.stalled = false;
-        self.underrun = false;
         self.flush_output();
     }
 
@@ -566,8 +625,13 @@ impl Feed {
     /// timeout the appended prefix is rolled back — a partially-accepted
     /// chunk would misalign every later byte in the stream.
     fn push(&self, bytes: &[u8]) -> Result<()> {
+        self.push_within(bytes, false)
+    }
+    /// `patient` waits for room however long it takes; only close or abort
+    /// ends the wait.
+    fn push_within(&self, bytes: &[u8], patient: bool) -> Result<()> {
         let mut buf = self.buf.lock().unwrap();
-        let deadline = std::time::Instant::now() + Self::PUSH_TIMEOUT;
+        let mut deadline = std::time::Instant::now() + Self::PUSH_TIMEOUT;
         let mut off = 0;
         while off < bytes.len() {
             if self.closed.load(Ordering::Acquire) {
@@ -584,14 +648,24 @@ impl Feed {
             }
             let now = std::time::Instant::now();
             if now >= deadline {
+                if patient {
+                    deadline = now + Self::PUSH_TIMEOUT;
+                    continue;
+                }
                 buf.drain(..off);
-                bail!("feed full: no drain within {}ms", Self::PUSH_TIMEOUT.as_millis());
+                bail!(
+                    "feed full: no drain within {}ms",
+                    Self::PUSH_TIMEOUT.as_millis()
+                );
             }
             let (g, t) = self.cv.wait_timeout(buf, deadline - now).unwrap();
             buf = g;
-            if t.timed_out() {
+            if t.timed_out() && !patient {
                 buf.drain(..off);
-                bail!("feed full: no drain within {}ms", Self::PUSH_TIMEOUT.as_millis());
+                bail!(
+                    "feed full: no drain within {}ms",
+                    Self::PUSH_TIMEOUT.as_millis()
+                );
             }
         }
         Ok(())
@@ -643,10 +717,19 @@ pub struct EngineConfig {
     pub null_kind: PcmKind,
     /// null sink without real-time pacing (integration tests)
     pub null_fast: bool,
+    /// null sink that stages its sound like a real device
+    pub null_staged: bool,
     /// dump rendered f32le to this path in null-sink mode
     pub null_dump: Option<PathBuf>,
     /// ring buffer capacity in seconds of output audio
     pub buffer_secs: f32,
+    /// Lazy-output mode, for embedders that start with a placeholder sink.
+    /// The stream is closed after this long stopped (never while paused: the
+    /// staging ring holds pre-pause PCM a close would destroy) and the next
+    /// load reopens it; `set_device` with no live stream only records the
+    /// target, so choosing a device never opens hardware. `None` is the
+    /// stdio service's behaviour: the stream, once open, stays open.
+    pub idle_close_after: Option<std::time::Duration>,
 }
 
 impl Default for EngineConfig {
@@ -656,14 +739,19 @@ impl Default for EngineConfig {
             null_rate: 48000,
             null_kind: PcmKind::F32,
             null_fast: false,
+            null_staged: false,
             null_dump: None,
             buffer_secs: 1.5,
+            idle_close_after: None,
         }
     }
 }
 
 struct EngineState {
     generation: u64,
+    /// Every generation up to this one was stopped. A load of one that is still opening its file, or
+    /// has not begun, must not start playing.
+    stopped_through: Option<u64>,
     queue_id: Option<String>,
     /// Instance id of the live track — stale queued events carry the old
     /// instance and get dropped instead of clobbering fresh state.
@@ -687,6 +775,20 @@ struct EngineState {
     feeds: HashMap<String, Arc<Feed>>,
     prefetch: Option<PrefetchState>,
     reported_prefetch_ready: bool,
+}
+
+const LOAD_OVERTAKEN: &str = "stopped, or overtaken by another track, before it finished loading";
+
+impl EngineState {
+    fn is_stopped(&self, generation: u64) -> bool {
+        self.stopped_through
+            .is_some_and(|stopped| generation <= stopped)
+    }
+
+    /// Whether a load of `generation` lost its claim while it opened its file.
+    fn has_moved_past(&self, generation: u64) -> bool {
+        self.generation != generation || self.is_stopped(generation)
+    }
 }
 
 struct PrefetchState {
@@ -722,6 +824,8 @@ struct TrackPlan {
 
 pub struct Engine {
     emit: Arc<dyn Fn(Value) + Send + Sync>,
+    typed_sinks: Mutex<Vec<EventSink>>,
+    json_events_enabled: AtomicBool,
     decoder: Arc<dyn Decoder>,
     cfg: EngineConfig,
     core: Arc<Mutex<OutputCore>>,
@@ -736,6 +840,12 @@ pub struct Engine {
     sink_gen: std::sync::atomic::AtomicU64,
     caps: Mutex<Arc<dyn DeviceCaps>>,
     monitor_stop: Arc<AtomicBool>,
+    monitor_epoch: std::sync::atomic::AtomicU64,
+    monitor_wait: Mutex<()>,
+    monitor_cv: Condvar,
+    monitor_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    spectrum_enabled: Arc<AtomicBool>,
+    spectrum_dense: AtomicBool,
     producer: Mutex<Option<ProducerHandle>>,
     prefetch_producer: Mutex<Option<ProducerHandle>>,
     fft_cons: Consumer<f32>,
@@ -750,13 +860,20 @@ impl Engine {
         fft_cons: Consumer<f32>,
         core: Arc<Mutex<OutputCore>>,
     ) -> Arc<Self> {
+        let spectrum_enabled = Arc::clone(&core.lock().unwrap().spectrum_enabled);
         let e = Engine {
             emit,
-            decoder: Arc::new(FfmpegDecoder),
+            typed_sinks: Mutex::new(Vec::new()),
+            json_events_enabled: AtomicBool::new(true),
+            #[cfg(feature = "symphonia-decoder")]
+            decoder: Arc::new(crate::symphonia_decoder::SymphoniaDecoder),
+            #[cfg(not(feature = "symphonia-decoder"))]
+            decoder: Arc::new(crate::decode::FfmpegDecoder),
             cfg,
             core,
             state: Mutex::new(EngineState {
                 generation: 0,
+                stopped_through: None,
                 queue_id: None,
                 current_instance: 0,
                 source: None,
@@ -777,6 +894,12 @@ impl Engine {
             sink_gen: std::sync::atomic::AtomicU64::new(1),
             caps: Mutex::new(caps),
             monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor_epoch: std::sync::atomic::AtomicU64::new(0),
+            monitor_wait: Mutex::new(()),
+            monitor_cv: Condvar::new(),
+            monitor_handle: Mutex::new(None),
+            spectrum_enabled,
+            spectrum_dense: AtomicBool::new(false),
             producer: Mutex::new(None),
             prefetch_producer: Mutex::new(None),
             fft_cons,
@@ -805,20 +928,33 @@ impl Engine {
                 position_offset_ms: 0,
                 events: VecDeque::with_capacity(MAX_CORE_EVENTS),
                 retired: VecDeque::with_capacity(MAX_RETIRED_READERS),
-                underrun: false,
                 stalled: false,
                 boundary_seq: 0,
                 ended_pending: false,
                 rebuilding: false,
                 fft_tap: tap_p.clone(),
+                spectrum_enabled: Arc::new(AtomicBool::new(true)),
                 dump,
                 scratch16: Vec::new(),
                 clear_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 paused_flag: Arc::new(AtomicBool::new(true)),
+                parked: Vec::new(),
             })),
             tap_p,
             tap_c,
         )
+    }
+
+    /// Enable or disable spectrum analysis. Off means no render-thread
+    /// copy into the FFT tap, no FFT work, and no event.fft emission.
+    pub fn set_spectrum_enabled(&self, enabled: bool) {
+        self.spectrum_enabled.store(enabled, Ordering::Release);
+    }
+
+    /// Send a frame every 20 to 25 ms from overlapping windows, instead of one for each window.
+    /// Following a beat needs to know when a drum was struck more closely than showing levels does.
+    pub fn set_spectrum_dense(&self, dense: bool) {
+        self.spectrum_dense.store(dense, Ordering::Release);
     }
 
     /// Spawn the dump writer thread: drains the dump tap ring into a
@@ -867,34 +1003,63 @@ impl Engine {
         })
     }
 
-    /// Spawn the monitor thread: position events ~10Hz, FFT ~20Hz, core events.
-    pub fn start_monitor(self: &Arc<Self>) {
-        let engine = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("cadence-monitor".into())
-            .spawn(move || engine.monitor_loop())
-            .ok();
+    /// Every command that can give a parked thread work ends here.
+    fn wake_monitor(&self) {
+        self.core.lock().unwrap().wake_render();
+        // Held across the bump and notify so neither can fall between the
+        // monitor's epoch check and its wait.
+        let _guard = self.monitor_wait.lock().unwrap();
+        self.monitor_epoch.fetch_add(1, Ordering::Release);
+        self.monitor_cv.notify_one();
     }
 
-    fn emit(&self, method: &str, params: Value) {
-        (self.emit)(json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        }));
+    /// Spawn the monitor thread: position events ~10Hz, FFT ~20Hz, core events.
+    pub fn start_monitor(self: &Arc<Self>) {
+        let mut guard = self.monitor_handle.lock().unwrap();
+        if guard.is_some() {
+            return;
+        }
+        let engine = Arc::clone(self);
+        if let Ok(join) = std::thread::Builder::new()
+            .name("cadence-monitor".into())
+            .spawn(move || engine.monitor_loop())
+        {
+            *guard = Some(join);
+        }
+    }
+
+    /// Receive typed events in-process. The JSON-RPC sink remains active
+    /// unless `set_json_events_enabled(false)` is selected by an embedder.
+    pub fn subscribe_typed(&self, sink: EventSink) {
+        self.typed_sinks.lock().unwrap().push(sink);
+    }
+
+    /// Native embedding sets this false: position ticks and FFT frames then
+    /// never pass through serde_json construction or serialization.
+    pub fn set_json_events_enabled(&self, enabled: bool) {
+        self.json_events_enabled.store(enabled, Ordering::Release);
+    }
+
+    fn emit_event(&self, event: EngineEvent) {
+        let sinks = self.typed_sinks.lock().unwrap().clone();
+        for sink in sinks {
+            sink(event.clone());
+        }
+        if self.json_events_enabled.load(Ordering::Acquire) {
+            (self.emit)(event.to_json());
+        }
     }
 
     fn emit_state(&self, detail: Option<&str>) {
-        let s = self.state.lock().unwrap();
-        let mut p = json!({
-            "generationId": s.generation,
-            "state": s.state.as_str(),
+        let (generation_id, state) = {
+            let s = self.state.lock().unwrap();
+            (s.generation, s.state.as_str())
+        };
+        self.emit_event(EngineEvent::State {
+            generation_id,
+            state,
+            detail: detail.map(str::to_owned),
         });
-        if let Some(d) = detail {
-            p["detail"] = json!(d);
-        }
-        drop(s);
-        self.emit("event.state", p);
     }
 
     fn emit_output(&self) {
@@ -904,34 +1069,29 @@ impl Engine {
             (c.negotiated.clone(), s.fidelity_bypass)
         };
         let bit_depth = match neg.kind {
-            PcmKind::F32 => json!("float"),
-            PcmKind::S32 => json!(32),
-            PcmKind::S16 => json!(16),
+            PcmKind::F32 => crate::decode::BitDepth::Float,
+            PcmKind::S32 => crate::decode::BitDepth::Int(32),
+            PcmKind::S16 => crate::decode::BitDepth::Int(16),
         };
-        self.emit(
-            "event.output",
-            json!({
-                "deviceName": neg.device_name,
-                "sampleRateHz": neg.rate,
-                "channels": neg.channels,
-                "bitDepth": bit_depth,
-                "exclusive": false,
-                "fidelityBypass": bypass,
-            }),
-        );
+        self.emit_event(EngineEvent::Output {
+            device_name: neg.device_name,
+            sample_rate_hz: neg.rate,
+            channels: neg.channels,
+            bit_depth,
+            exclusive: false,
+            fidelity_bypass: bypass,
+        });
     }
 
     fn emit_error(&self, queue_id: Option<&str>, message: &str, retriable: bool) {
-        let gen = self.state.lock().unwrap().generation;
-        let mut p = json!({
-            "generationId": gen,
-            "message": message,
-            "retriable": retriable,
+        let generation_id = self.state.lock().unwrap().generation;
+        self.emit_event(EngineEvent::Error {
+            generation_id,
+            queue_id: queue_id.map(str::to_owned),
+            message: message.to_owned(),
+            retriable,
+            terminal: false,
         });
-        if let Some(q) = queue_id {
-            p["queueId"] = json!(q);
-        }
-        self.emit("event.error", p);
     }
 
     // ------------------------- pipeline construction ----------------------
@@ -968,8 +1128,7 @@ impl Engine {
                         // channel order — resolved positions, not the
                         // name, so Negotiated equality compares what
                         // the stream actually does.
-                        positions: crate::sink::resolve_positions(
-                            src_layout, src_channels),
+                        positions: crate::sink::resolve_positions(src_layout, src_channels),
                     },
                     true,
                 );
@@ -987,8 +1146,7 @@ impl Engine {
                         channels: src_channels,
                         kind,
                         device_name: caps.name(),
-                        positions: crate::sink::resolve_positions(
-                            src_layout, src_channels),
+                        positions: crate::sink::resolve_positions(src_layout, src_channels),
                     };
                     // Skip a format this device recently failed to open.
                     const NATIVE_RETRY_BACKOFF: std::time::Duration =
@@ -999,9 +1157,7 @@ impl Engine {
                         .unwrap()
                         .native_failed
                         .as_ref()
-                        .is_some_and(|(f, t)| {
-                            *f == neg && t.elapsed() < NATIVE_RETRY_BACKOFF
-                        });
+                        .is_some_and(|(f, t)| *f == neg && t.elapsed() < NATIVE_RETRY_BACKOFF);
                     if !failed {
                         return (neg, false);
                     }
@@ -1017,8 +1173,7 @@ impl Engine {
                 // Resolved like any other negotiation — a device-default
                 // stereo stream IS FL/FR, and comparing None here would
                 // force a spurious rebuild against a native-labeled one.
-                positions: crate::sink::resolve_positions(
-                    None, caps.default_channels()),
+                positions: crate::sink::resolve_positions(None, caps.default_channels()),
             },
             false,
         )
@@ -1032,11 +1187,15 @@ impl Engine {
         let mut plan = self.plan_track(src)?;
         let stream = self.core.lock().unwrap().negotiated.clone();
         let fidelity = self.state.lock().unwrap().fidelity;
-        let source_layout = plan.info.as_ref().and_then(|info| info.channel_layout.as_deref());
+        let source_layout = plan
+            .info
+            .as_ref()
+            .and_then(|info| info.channel_layout.as_deref());
         // Ordinary playback can resample onto the open stream. Preserve
         // channel mapping and sample precision, and keep explicit fidelity
         // mode's native-format contract.
-        if !fidelity && plan.neg != stream
+        if !fidelity
+            && plan.neg != stream
             && plan.src_channels == stream.channels
             && crate::sink::resolve_positions(source_layout, plan.src_channels) == stream.positions
             && plan.src_depth.preserved_by(stream.kind)
@@ -1048,11 +1207,7 @@ impl Engine {
         Ok(plan)
     }
 
-    fn plan_track_opts(
-        &self,
-        src: &SourceSpec,
-        prefer_native: bool,
-    ) -> Result<TrackPlan> {
+    fn plan_track_opts(&self, src: &SourceSpec, prefer_native: bool) -> Result<TrackPlan> {
         let (src_rate, src_channels, src_depth, duration_ms, info) = match src {
             SourceSpec::File { path } => {
                 let info = self.decoder.probe(path)?;
@@ -1071,9 +1226,7 @@ impl Engine {
             } => (*sample_rate_hz, *channels, *bit_depth, 0, None),
         };
 
-        let src_layout = info
-            .as_ref()
-            .and_then(|i| i.channel_layout.clone());
+        let src_layout = info.as_ref().and_then(|i| i.channel_layout.clone());
         let (neg, mut bypass) = self.negotiate(
             src_rate,
             src_channels,
@@ -1092,8 +1245,7 @@ impl Engine {
                 channels: caps.default_channels(),
                 kind: caps.default_kind(),
                 device_name: caps.name(),
-                positions: crate::sink::resolve_positions(
-                    None, caps.default_channels()),
+                positions: crate::sink::resolve_positions(None, caps.default_channels()),
             };
             // Only the non-fidelity preference falls back to the device
             // default — strict fidelity stays honest about what it took.
@@ -1103,8 +1255,12 @@ impl Engine {
             // negotiated format can't carry source bit-exactly -> not bypass
             bypass = false;
         }
-        let (rplan, plan_bypass) =
-            resample_plan(src_rate, neg.rate, self.state.lock().unwrap().fidelity, bypass);
+        let (rplan, plan_bypass) = resample_plan(
+            src_rate,
+            neg.rate,
+            self.state.lock().unwrap().fidelity,
+            bypass,
+        );
         let bypass = bypass && plan_bypass;
         Ok(TrackPlan {
             src_rate,
@@ -1135,15 +1291,7 @@ impl Engine {
         expected: Option<(u64, u64)>,
     ) -> Result<(TrackReader, ProducerHandle, u64, bool, Option<AudioInfo>)> {
         let plan = self.plan_track(&src)?;
-        self.spawn_with_native_fallback(
-            queue_id,
-            src,
-            seek_ms,
-            rg_db,
-            rebuild_ok,
-            plan,
-            expected,
-        )
+        self.spawn_with_native_fallback(queue_id, src, seek_ms, rg_db, rebuild_ok, plan, expected)
     }
 
     /// Try a planned spawn. On a failed NATIVE stream open (sink left
@@ -1185,18 +1333,10 @@ impl Engine {
                 if !rebuild_ok {
                     return Err(e);
                 }
-                eprintln!(
-                    "native stream negotiation failed ({e:#}); retrying at device default"
-                );
+                eprintln!("native stream negotiation failed ({e:#}); retrying at device default");
                 let plan = self.plan_track_opts(&src, false)?;
                 self.spawn_pipeline_planned(
-                    queue_id,
-                    src,
-                    seek_ms,
-                    rg_db,
-                    rebuild_ok,
-                    plan,
-                    expected,
+                    queue_id, src, seek_ms, rg_db, rebuild_ok, plan, expected,
                 )
             }
             other => other,
@@ -1376,8 +1516,9 @@ impl Engine {
                 let join = std::thread::Builder::new()
                     .name(format!("decode:{qid}"))
                     .spawn(move || {
-                        let res =
-                            run_producer_s32(&*decoder, src2, seek_ms, &neg2, feed, prod, r, info_c);
+                        let res = run_producer_s32(
+                            &*decoder, src2, seek_ms, &neg2, feed, prod, r, info_c,
+                        );
                         if let Err(e) = res {
                             let _ = error.set(format!("decode failed: {e:#}"));
                         }
@@ -1410,11 +1551,13 @@ impl Engine {
         let feed = st
             .feeds
             .entry(queue_id.to_string())
-            .or_insert_with(|| Arc::new(Feed {
-                buf: Mutex::new(VecDeque::new()),
-                cv: Condvar::new(),
-                closed: AtomicBool::new(false),
-            }))
+            .or_insert_with(|| {
+                Arc::new(Feed {
+                    buf: Mutex::new(VecDeque::new()),
+                    cv: Condvar::new(),
+                    closed: AtomicBool::new(false),
+                })
+            })
             .clone();
         Some(feed)
     }
@@ -1463,10 +1606,7 @@ impl Engine {
             // and the sink is still live, so bailing loses nothing.
             if let Some((seq, gen)) = expected {
                 let st = self.state.lock().unwrap();
-                if core.boundary_seq != seq
-                    || core.ended_pending
-                    || st.generation != gen
-                {
+                if core.boundary_seq != seq || core.ended_pending || st.generation != gen {
                     bail!("track boundary landed mid-spawn — stale pipeline");
                 }
             }
@@ -1484,9 +1624,7 @@ impl Engine {
             let stale = {
                 let core = self.core.lock().unwrap();
                 let st = self.state.lock().unwrap();
-                core.boundary_seq != seq
-                    || core.ended_pending
-                    || st.generation != gen
+                core.boundary_seq != seq || core.ended_pending || st.generation != gen
             };
             if stale {
                 if let Some(s) = old.as_ref() {
@@ -1608,9 +1746,35 @@ impl Engine {
             channels: new_caps.default_channels(),
             kind: new_caps.default_kind(),
             device_name: new_caps.name(),
-            positions: crate::sink::resolve_positions(
-                None, new_caps.default_channels()),
+            positions: crate::sink::resolve_positions(None, new_caps.default_channels()),
         };
+        // Device selection while nothing has ever played (or after the
+        // stopped-idle close) must not itself open hardware. Commit the
+        // target caps/default format; the next load still sees the missing
+        // or placeholder sink and performs the real open then.
+        let idle_without_stream = {
+            let core = self.core.lock().unwrap();
+            let st = self.state.lock().unwrap();
+            let no_pipeline = core.active.is_none()
+                && core.next.is_none()
+                && st.prefetch.is_none()
+                && st.queue_id.is_none();
+            let no_live_sink = self
+                .sink
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.is_dead() || s.is_placeholder())
+                .unwrap_or(true);
+            self.cfg.idle_close_after.is_some() && no_pipeline && no_live_sink
+        };
+        if idle_without_stream {
+            *self.caps.lock().unwrap() = new_caps;
+            self.core.lock().unwrap().negotiated = neg;
+            self.state.lock().unwrap().native_failed = None;
+            self.emit_output();
+            return Ok(json!({ "ok": true }));
+        }
         // Rebuild under the new caps BEFORE committing them — a rejected
         // rebuild leaves the old device caps and stream intact.
         if let Err(e) = self.rebuild_stream(&neg, expected, Some(new_caps.clone())) {
@@ -1631,9 +1795,13 @@ impl Engine {
         Ok(json!({ "ok": true }))
     }
 
-    pub fn list_devices(&self) -> Value {
+    pub fn list_device_descs(&self) -> Vec<crate::sink::DeviceDesc> {
         let caps = self.caps.lock().unwrap().clone();
-        json!({ "devices": caps.list() })
+        caps.list()
+    }
+
+    pub fn list_devices(&self) -> Value {
+        json!({ "devices": self.list_device_descs() })
     }
 
     /// Wait out an un-adopted pull-side boundary so callers reading
@@ -1662,6 +1830,7 @@ impl Engine {
     /// permitting).
     fn respawn_pipelines(&self, position_ms: u64) {
         self.respawn_pipelines_inner(position_ms, true);
+        self.wake_monitor();
     }
 
     /// `follow_prefetch` tails into respawn_prefetch for the armed slot;
@@ -1672,7 +1841,7 @@ impl Engine {
     /// audible position. Respawn paths must resume from here or a rebuild
     /// skips the staged tail (read BEFORE any flush: the staged value
     /// disappears with the ring).
-    fn audible_position_ms(&self) -> u64 {
+    pub fn audible_position_ms(&self) -> u64 {
         // Position first, then staged — a publish landing between the
         // two reads makes staged *larger* than the snapshot warranted:
         // over-subtract → the respawn REPEATS up to one chunk. The
@@ -1681,10 +1850,7 @@ impl Engine {
         // while joining the feeder — a core→sink edge deadlocks).
         let (pull, rate) = {
             let core = self.core.lock().unwrap();
-            (
-                core.position_ms(),
-                core.negotiated.rate.max(1) as u64,
-            )
+            (core.position_ms(), core.negotiated.rate.max(1) as u64)
         };
         let (staged, delay) = self
             .sink
@@ -1748,8 +1914,7 @@ impl Engine {
                     let mut st = self.state.lock().unwrap();
                     let ours = st.generation == gen
                         && core.active.is_none()
-                        && (st.state == PlayState::Playing
-                            || st.state == PlayState::Paused);
+                        && (st.state == PlayState::Playing || st.state == PlayState::Paused);
                     if ours {
                         st.state = PlayState::Error;
                     }
@@ -1773,12 +1938,14 @@ impl Engine {
                 (pos, st.replay_gain_db)
             };
             match self.spawn_pipeline(&qid, src.clone(), pos, rg, true, Some((seq, gen))) {
-                Err(e) if attempt < 7 && {
-                    // A boundary or in-flight rebuild failing the spawn
-                    // is transient — retry like the stale-install path.
-                    let core = self.core.lock().unwrap();
-                    core.rebuilding || core.boundary_seq != seq
-                } => {
+                Err(e)
+                    if attempt < 7 && {
+                        // A boundary or in-flight rebuild failing the spawn
+                        // is transient — retry like the stale-install path.
+                        let core = self.core.lock().unwrap();
+                        core.rebuilding || core.boundary_seq != seq
+                    } =>
+                {
                     eprintln!("respawn: transient spawn failure: {e:#}");
                     std::thread::sleep(std::time::Duration::from_millis(25));
                     continue;
@@ -1831,9 +1998,8 @@ impl Engine {
                         let ours = st.generation == gen
                             && st.queue_id.as_deref() == Some(qid.as_str())
                             && st.current_instance == cur_inst;
-                        let dead = ours
-                            && core.active.is_none()
-                            && matches!(src, SourceSpec::File { .. });
+                        let dead =
+                            ours && core.active.is_none() && matches!(src, SourceSpec::File { .. });
                         if dead {
                             st.state = PlayState::Error;
                         }
@@ -1848,9 +2014,9 @@ impl Engine {
         }
         let prefetch = {
             let st = self.state.lock().unwrap();
-            st.prefetch.as_ref().map(|p| {
-                (p.queue_id.clone(), p.source.clone(), p.replay_gain_db)
-            })
+            st.prefetch
+                .as_ref()
+                .map(|p| (p.queue_id.clone(), p.source.clone(), p.replay_gain_db))
         };
         if follow_prefetch {
             if let Some((qid, src, rg)) = prefetch {
@@ -1870,15 +2036,9 @@ impl Engine {
         let step = {
             let mut core = self.core.lock().unwrap();
             let st = self.state.lock().unwrap();
-            if core
-                .active
-                .as_ref()
-                .is_some_and(|r| r.queue_id == qid)
-            {
+            if core.active.as_ref().is_some_and(|r| r.queue_id == qid) {
                 Some(None)
-            } else if st.prefetch.as_ref().map(|p| p.queue_id.as_str())
-                != Some(qid.as_str())
-            {
+            } else if st.prefetch.as_ref().map(|p| p.queue_id.as_str()) != Some(qid.as_str()) {
                 None
             } else {
                 if let Some(old) = core.next.take() {
@@ -1915,7 +2075,15 @@ impl Engine {
         };
         match self.plan_prefetch(&src) {
             Ok(plan) if plan.neg == self.core.lock().unwrap().negotiated => {
-                match self.spawn_with_native_fallback(&qid, src.clone(), 0, rg, false, plan, Some((seq, gen))) {
+                match self.spawn_with_native_fallback(
+                    &qid,
+                    src.clone(),
+                    0,
+                    rg,
+                    false,
+                    plan,
+                    Some((seq, gen)),
+                ) {
                     Ok((reader, handle, _dur, _bypass, _info)) => {
                         let ready = reader.ready.clone();
                         // Check + install in ONE critical section — a
@@ -1928,19 +2096,11 @@ impl Engine {
                             || core.ended_pending
                             || core.rebuilding
                             || core.negotiated != reader.neg
-                            || st.prefetch
-                                .as_ref()
-                                .map(|p| p.queue_id.as_str())
+                            || st.prefetch.as_ref().map(|p| p.queue_id.as_str())
                                 != Some(qid.as_str())
-                            || core
-                                .active
-                                .as_ref()
-                                .is_some_and(|r| r.queue_id == qid);
+                            || core.active.as_ref().is_some_and(|r| r.queue_id == qid);
                         if stale {
-                            let promoted = core
-                                .active
-                                .as_ref()
-                                .is_some_and(|r| r.queue_id == qid);
+                            let promoted = core.active.as_ref().is_some_and(|r| r.queue_id == qid);
                             drop(st);
                             drop(core);
                             reader.pipe.abort();
@@ -1997,6 +2157,9 @@ impl Engine {
             // core first, then state — the monitor holds that order.
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
+            if p.generation_id < st.generation || st.is_stopped(p.generation_id) {
+                bail!("{LOAD_OVERTAKEN}");
+            }
             st.state = PlayState::Loading;
             st.generation = p.generation_id;
             st.queue_id = Some(p.queue_id.clone());
@@ -2040,6 +2203,10 @@ impl Engine {
         ) {
             Ok(v) => v,
             Err(e) => {
+                // The state belongs to whatever took this load's place.
+                if self.state.lock().unwrap().has_moved_past(p.generation_id) {
+                    return Err(e);
+                }
                 self.set_state(PlayState::Error);
                 self.emit_state(Some(&format!("{e:#}")));
                 self.emit_error(Some(&p.queue_id), &format!("{e:#}"), false);
@@ -2051,9 +2218,23 @@ impl Engine {
         // Reader and state install in ONE critical section — a fast-ending
         // track can't slip a boundary between them and be discarded, and a
         // rebuild mid-spawn can't pin an old-format reader to the stream.
-        {
+        let (old_producer, emit_state) = {
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
+            if st.has_moved_past(p.generation_id) {
+                reader.pipe.abort();
+                if matches!(p.source, SourceSpec::PcmStream { .. })
+                    && st.queue_id.as_deref() != Some(p.queue_id.as_str())
+                {
+                    if let Some(feed) = st.feeds.remove(&p.queue_id) {
+                        feed.close();
+                    }
+                }
+                drop(st);
+                drop(core);
+                drop(handle);
+                bail!("{LOAD_OVERTAKEN}");
+            }
             if core.rebuilding || core.negotiated != reader.neg {
                 reader.pipe.abort();
                 st.state = PlayState::Error;
@@ -2074,20 +2255,22 @@ impl Engine {
             } else {
                 PlayState::Playing
             };
-        }
-        *self.producer.lock().unwrap() = Some(handle);
-        self.emit_state(None);
+            let old = self.producer.lock().unwrap().replace(handle);
+            (old, st.state.as_str())
+        };
+        drop(old_producer);
+        self.emit_event(EngineEvent::State {
+            generation_id: p.generation_id,
+            state: emit_state,
+            detail: None,
+        });
         self.emit_output();
-        let gen = self.state.lock().unwrap().generation;
-        self.emit(
-            "event.trackStarted",
-            json!({
-                "generationId": gen,
-                "queueId": p.queue_id,
-                "durationMs": duration_ms,
-                "gapless": false,
-            }),
-        );
+        self.emit_event(EngineEvent::TrackStarted {
+            generation_id: p.generation_id,
+            queue_id: p.queue_id.clone(),
+            duration_ms,
+            gapless: false,
+        });
 
         // The plan already probed the file — report it back without a
         // second ffprobe run.
@@ -2098,6 +2281,7 @@ impl Engine {
             result["codec"] = json!(i.codec);
             result["bitDepth"] = serde_json::to_value(i.bit_depth)?;
         }
+        self.wake_monitor();
         Ok(result)
     }
 
@@ -2109,6 +2293,7 @@ impl Engine {
     pub fn clear_prefetch(&self, generation: u64) -> Result<Value> {
         self.check_gen(generation)?;
         self.abort_prefetch();
+        self.wake_monitor();
         Ok(json!({ "ok": true }))
     }
 
@@ -2141,7 +2326,9 @@ impl Engine {
         // boundary would promote the old track while the state names the
         // new one.
         self.abort_prefetch();
-        let src = SourceSpec::File { path: PathBuf::from(path) };
+        let src = SourceSpec::File {
+            path: PathBuf::from(path),
+        };
         // If the successor negotiates a different stream format (strict
         // fidelity + a native format the stream can't take), it cannot
         // render seamlessly — keep it as a reopen-on-boundary prefetch and
@@ -2172,7 +2359,7 @@ impl Engine {
                     let mut st = self.state.lock().unwrap();
                     if core.boundary_seq == seq
                         && !core.ended_pending
-                        && st.generation == generation
+                        && !st.has_moved_past(generation)
                     {
                         st.prefetch = Some(PrefetchState {
                             queue_id: queue_id.to_string(),
@@ -2190,49 +2377,44 @@ impl Engine {
             // Check + install in one critical section — a boundary landing
             // mid-spawn must not leave this track installed as its own
             // successor or resurrect consumed prefetch state.
-            let mut core = self.core.lock().unwrap();
-            let mut st = self.state.lock().unwrap();
-            let stale = core.boundary_seq != seq
-                || core.ended_pending
-                || core.rebuilding
-                || core.negotiated != reader.neg
-                || st.generation != generation
-                || core
-                    .active
-                    .as_ref()
-                    .is_some_and(|r| r.queue_id == queue_id);
-            if stale {
-                // The boundary's adoption/reopen path owns the successor
-                // now — a fresh prefetch can re-arm the next one.
-                reader.pipe.abort();
-                drop(st);
-                drop(core);
-                drop(handle);
-                return Err(anyhow::anyhow!(
-                    "track boundary landed during prefetch — retry"
-                ));
-            }
-            core.set_next(reader);
-            st.prefetch = Some(PrefetchState {
-                queue_id: queue_id.to_string(),
-                source: src,
-                replay_gain_db: rg_db,
-                ready,
-                generation,
-            });
-            st.reported_prefetch_ready = false;
-            drop(st);
-            drop(core);
-            *self.prefetch_producer.lock().unwrap() = Some(handle);
+            let old_prefetch = {
+                let mut core = self.core.lock().unwrap();
+                let mut st = self.state.lock().unwrap();
+                let stale = core.boundary_seq != seq
+                    || core.ended_pending
+                    || core.rebuilding
+                    || core.negotiated != reader.neg
+                    || st.has_moved_past(generation)
+                    || core.active.as_ref().is_some_and(|r| r.queue_id == queue_id);
+                if stale {
+                    // The boundary's adoption/reopen path owns the successor
+                    // now — a fresh prefetch can re-arm the next one.
+                    reader.pipe.abort();
+                    drop(st);
+                    drop(core);
+                    drop(handle);
+                    return Err(anyhow::anyhow!(
+                        "track boundary landed during prefetch — retry"
+                    ));
+                }
+                core.set_next(reader);
+                st.prefetch = Some(PrefetchState {
+                    queue_id: queue_id.to_string(),
+                    source: src,
+                    replay_gain_db: rg_db,
+                    ready,
+                    generation,
+                });
+                st.reported_prefetch_ready = false;
+                self.prefetch_producer.lock().unwrap().replace(handle)
+            };
+            drop(old_prefetch);
         } else {
             // A boundary landing while we planned would consume the armed
             // slot and never reopen this successor — the caller retries.
             let core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
-            if core.boundary_seq != seq
-                || core.ended_pending
-                || st.generation != generation
-            {
+            if core.boundary_seq != seq || core.ended_pending || st.has_moved_past(generation) {
                 bail!("track boundary landed during prefetch — retry");
             }
             st.prefetch = Some(PrefetchState {
@@ -2245,62 +2427,107 @@ impl Engine {
             });
             st.reported_prefetch_ready = false;
         }
+        // A prefetch armed while paused still owes its ready event.
+        self.wake_monitor();
         Ok(json!({ "ok": true }))
     }
 
     pub fn play(&self, generation: u64) -> Result<Value> {
-        self.check_gen(generation)?;
         // Flag and state together — a boundary reopen installing in the
         // gap would otherwise see stale state and override the flag.
         {
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
+            if st.has_moved_past(generation) {
+                bail!("stale generation {generation} (current {})", st.generation);
+            }
             core.paused = false;
             core.paused_flag.store(false, Ordering::Release);
             st.state = PlayState::Playing;
         }
-        self.emit_state(None);
+        self.emit_event(EngineEvent::State {
+            generation_id: generation,
+            state: "playing",
+            detail: None,
+        });
+        self.wake_monitor();
         Ok(json!({ "ok": true }))
     }
 
     pub fn pause(&self, generation: u64) -> Result<Value> {
-        self.check_gen(generation)?;
         {
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
+            if st.has_moved_past(generation) {
+                bail!("stale generation {generation} (current {})", st.generation);
+            }
             core.paused = true;
             core.paused_flag.store(true, Ordering::Release);
             st.state = PlayState::Paused;
         }
-        self.emit_state(None);
-        self.emit_position();
+        self.emit_event(EngineEvent::State {
+            generation_id: generation,
+            state: "paused",
+            detail: None,
+        });
+        self.wake_monitor();
         Ok(json!({ "ok": true }))
     }
 
     pub fn stop(&self, generation: u64) -> Result<Value> {
-        self.check_gen(generation)?;
-        self.abort_prefetch();
-        if let Some(h) = self.producer.lock().unwrap().take() {
-            drop(h); // consumer abort happens via clear_all
-        }
-        {
+        self.silence(generation, true)
+    }
+
+    /// Stop `generation` and everything before it, even when its file is still opening or its load
+    /// has not begun. Does nothing once a newer track is loading.
+    pub fn cancel(&self, generation: u64) -> Result<Value> {
+        self.silence(generation, false)
+    }
+
+    fn silence(&self, generation: u64, require_exact_gen: bool) -> Result<Value> {
+        let (emit_gen, old_producer, old_prefetch) = {
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
+            if require_exact_gen {
+                if generation != st.generation {
+                    bail!("stale generation {generation} (current {})", st.generation);
+                }
+            } else if st.generation > generation {
+                return Ok(json!({ "ok": true }));
+            }
             core.clear_all();
             core.paused = true;
             core.paused_flag.store(true, Ordering::Release);
             // The stopped event supersedes the un-adopted end.
             core.ended_pending = false;
+            st.stopped_through = st.stopped_through.max(Some(generation));
             st.queue_id = None;
             st.source = None;
             st.duration_ms = 0;
             st.state = PlayState::Stopped;
+            st.prefetch = None;
+            st.reported_prefetch_ready = false;
             for (_, f) in st.feeds.drain() {
                 f.close();
             }
-        }
-        self.emit_state(None);
+            let old_prod = self.producer.lock().unwrap().take();
+            let old_pf = self.prefetch_producer.lock().unwrap().take();
+            (st.generation, old_prod, old_pf)
+        };
+        drop(old_producer);
+        drop(old_prefetch);
+        self.emit_event(EngineEvent::State {
+            generation_id: emit_gen,
+            state: "stopped",
+            detail: None,
+        });
+        self.wake_monitor();
         Ok(json!({ "ok": true }))
+    }
+
+    /// The song this engine has loaded, until its end is settled.
+    pub fn current_queue_id(&self) -> Option<String> {
+        self.state.lock().unwrap().queue_id.clone()
     }
 
     pub fn seek(&self, generation: u64, position_ms: u64) -> Result<Value> {
@@ -2338,22 +2565,30 @@ impl Engine {
                 _ => bail!("nothing loaded"),
             }
         };
-        let (reader, handle, duration_ms, bypass, _info) =
-            self.spawn_pipeline(&queue_id, src, position_ms, rg, true, Some((seq, generation)))?;
+        let (reader, handle, duration_ms, bypass, _info) = self.spawn_pipeline(
+            &queue_id,
+            src,
+            position_ms,
+            rg,
+            true,
+            Some((seq, generation)),
+        )?;
         let seek_instance = reader.instance;
         // Install atomically: a boundary landing mid-spawn made this seek
         // moot — the successor owns the stream now.
-        {
+        let old_producer = {
             let mut core = self.core.lock().unwrap();
             let mut st = self.state.lock().unwrap();
             let stale = core.boundary_seq != seq
                 || core.ended_pending
                 || core.rebuilding
                 || core.negotiated != reader.neg
-                || st.generation != generation
+                || st.has_moved_past(generation)
                 || st.current_instance != cur_inst;
             if stale {
                 reader.pipe.abort();
+                drop(st);
+                drop(core);
                 drop(handle);
                 bail!("track boundary landed during seek — retry");
             }
@@ -2363,9 +2598,13 @@ impl Engine {
             st.current_instance = seek_instance;
             st.duration_ms = duration_ms;
             st.fidelity_bypass = bypass;
+            self.producer.lock().unwrap().replace(handle)
+        };
+        drop(old_producer);
+        if self.state.lock().unwrap().state == PlayState::Playing {
+            self.emit_position();
         }
-        *self.producer.lock().unwrap() = Some(handle);
-        self.emit_position();
+        self.wake_monitor();
         Ok(json!({ "ok": true, "positionMs": position_ms }))
     }
 
@@ -2376,8 +2615,11 @@ impl Engine {
     }
 
     pub fn set_fidelity_mode(&self, enabled: bool) -> Result<Value> {
-        {
-            self.state.lock().unwrap().fidelity = enabled;
+        // Every start sends the setting again. Unchanged, it must not reopen
+        // the song that is on its way out.
+        let was = std::mem::replace(&mut self.state.lock().unwrap().fidelity, enabled);
+        if was == enabled {
+            return Ok(json!({ "ok": true }));
         }
         // Same settle as set_eq — a mid-flight boundary leaves stale
         // current/prefetch metadata in state.
@@ -2482,13 +2724,12 @@ impl Engine {
             // guard alive into the second lock() and self-deadlock.
             let converged = {
                 let core = self.core.lock().unwrap();
-                core.ended_pending
-                    || {
-                        let st = self.state.lock().unwrap();
-                        core.active.as_ref().is_some_and(|r| {
-                            Some(r.instance) != Some(st.current_instance)
-                        })
-                    }
+                core.ended_pending || {
+                    let st = self.state.lock().unwrap();
+                    core.active
+                        .as_ref()
+                        .is_some_and(|r| Some(r.instance) != Some(st.current_instance))
+                }
             };
             if converged {
                 let pos = self.audible_position_ms();
@@ -2498,7 +2739,25 @@ impl Engine {
         Ok(json!({ "ok": true }))
     }
 
-    pub fn feed(&self, queue_id: &str, data: &[u8], is_final: bool, abort: bool) -> Result<Value> {
+    pub fn device_delay_ms(&self) -> u64 {
+        let rate = self.core.lock().unwrap().negotiated.rate.max(1) as u64;
+        let sink = self.sink.lock().unwrap();
+        sink.as_ref()
+            .map_or(0, |sink| sink.device_delay_frames() * 1000 / rate)
+    }
+
+    /// In-process form of [`Engine::feed`] for a writer on its own thread:
+    /// blocks while the stream is full, a pause included, until there is room
+    /// or the stream is closed.
+    pub fn feed_blocking(&self, queue_id: &str, data: &[u8]) -> Result<()> {
+        let f = self.open_feed(queue_id)?;
+        if f.closed.load(Ordering::Acquire) {
+            bail!("audio.feed: feed for queueId {queue_id} is already closed");
+        }
+        f.push_within(data, true)
+    }
+
+    fn open_feed(&self, queue_id: &str) -> Result<Arc<Feed>> {
         let feed = {
             let st = self.state.lock().unwrap();
             st.feeds.get(queue_id).cloned()
@@ -2515,6 +2774,11 @@ impl Engine {
             }
             bail!("audio.feed: unknown queueId {queue_id} (open feeds: {known})");
         };
+        Ok(f)
+    }
+
+    pub fn feed(&self, queue_id: &str, data: &[u8], is_final: bool, abort: bool) -> Result<Value> {
+        let f = self.open_feed(queue_id)?;
         if abort {
             f.abort();
             return Ok(json!({ "ok": true }));
@@ -2533,9 +2797,9 @@ impl Engine {
     }
 
     fn check_gen(&self, generation: u64) -> Result<()> {
-        let cur = self.state.lock().unwrap().generation;
-        if generation != cur {
-            bail!("stale generation {generation} (current {cur})");
+        let st = self.state.lock().unwrap();
+        if st.has_moved_past(generation) {
+            bail!("stale generation {generation} (current {})", st.generation);
         }
         Ok(())
     }
@@ -2600,15 +2864,12 @@ impl Engine {
             .map(|s| (s.staged_frames(), s.device_delay_frames()))
             .unwrap_or((0, 0));
         let pos = pull.saturating_sub((staged + delay) * 1000 / rate);
-        self.emit(
-            "event.position",
-            json!({
-                "generationId": gen,
-                "positionMs": pos,
-                "durationMs": dur,
-                "atMs": now_ms(),
-            }),
-        );
+        self.emit_event(EngineEvent::Position {
+            generation_id: gen,
+            position_ms: pos,
+            duration_ms: dur,
+            at_ms: now_ms(),
+        });
     }
 
     /// Handle a non-gapless track end AFTER the staging ring has
@@ -2616,7 +2877,11 @@ impl Engine {
     /// tail must play out before we emit trackEnded or respawn, or the
     /// last ~186ms of audio is cut (mpv drains via ao_drain).
     fn handle_track_end(&self, end: TrackEnd) {
-        let TrackEnd { queue_id, instance, decode_error } = end;
+        let TrackEnd {
+            queue_id,
+            instance,
+            decode_error,
+        } = end;
         // Take the armed successor in the SAME critical section as the
         // adoption — a write in between would be stolen by the boundary.
         let (gen, pf) = {
@@ -2625,8 +2890,7 @@ impl Engine {
             let mut st = self.state.lock().unwrap();
             // Ignore an end for a track no longer current
             // (a concurrent load already replaced it).
-            if st.queue_id.as_deref() != Some(queue_id.as_str())
-                || st.current_instance != instance
+            if st.queue_id.as_deref() != Some(queue_id.as_str()) || st.current_instance != instance
             {
                 return;
             }
@@ -2650,16 +2914,27 @@ impl Engine {
             (st.generation, pf)
         };
         if let Some(message) = decode_error.get() {
-            self.emit("event.error", json!({
-                "generationId": gen, "queueId": queue_id, "message": message, "retriable": true, "terminal": true,
-            }));
-            self.emit("event.state", json!({ "generationId": gen, "state": "error" }));
+            self.emit_event(EngineEvent::Error {
+                generation_id: gen,
+                queue_id: Some(queue_id.clone()),
+                message: message.clone(),
+                retriable: true,
+                terminal: true,
+            });
+            self.emit_event(EngineEvent::State {
+                generation_id: gen,
+                state: "error",
+                detail: None,
+            });
             return;
         }
         let report_end = |continues| {
-            self.emit("event.trackEnded", json!({
-                "generationId": gen, "queueId": queue_id, "gapless": false, "continues": continues,
-            }));
+            self.emit_event(EngineEvent::TrackEnded {
+                generation_id: gen,
+                queue_id: queue_id.clone(),
+                gapless: false,
+                continues,
+            });
         };
         // A prefetched successor that couldn't share the
         // stream (format reopen required) starts here —
@@ -2673,7 +2948,14 @@ impl Engine {
                 // be destroyed by the reopen's rebuild —
                 // guard it.
                 let seq = self.core.lock().unwrap().boundary_seq;
-                match self.spawn_pipeline(&pf.queue_id, pf.source.clone(), 0, pf.replay_gain_db, true, Some((seq, gen))) {
+                match self.spawn_pipeline(
+                    &pf.queue_id,
+                    pf.source.clone(),
+                    0,
+                    pf.replay_gain_db,
+                    true,
+                    Some((seq, gen)),
+                ) {
                     Ok((reader, handle, dur, bypass, _info)) => {
                         // A concurrent audio.load may have landed
                         // while we decoded — check + install in
@@ -2682,8 +2964,7 @@ impl Engine {
                         let reopen_instance = reader.instance;
                         let mut core = self.core.lock().unwrap();
                         let mut st = self.state.lock().unwrap();
-                        let transient =
-                            core.rebuilding || core.negotiated != reader.neg;
+                        let transient = core.rebuilding || core.negotiated != reader.neg;
                         let stale = st.generation != gen
                             || st.queue_id.is_some()
                             // a stop() mid-reopen must not be
@@ -2699,15 +2980,10 @@ impl Engine {
                             reader.pipe.abort();
                             let _ = handle;
                             if transient && attempt < 2 {
-                                std::thread::sleep(
-                                    std::time::Duration::from_millis(25),
-                                );
+                                std::thread::sleep(std::time::Duration::from_millis(25));
                                 continue;
                             }
-                            eprintln!(
-                                "monitor: dropped stale reopen for {}",
-                                pf.queue_id
-                            );
+                            eprintln!("monitor: dropped stale reopen for {}", pf.queue_id);
                             break;
                         }
                         let paused = st.state == PlayState::Paused;
@@ -2729,15 +3005,12 @@ impl Engine {
                         drop(core);
                         *self.producer.lock().unwrap() = Some(handle);
                         report_end(true);
-                        self.emit(
-                            "event.trackStarted",
-                            json!({
-                                "generationId": gen,
-                                "queueId": pf.queue_id,
-                                "durationMs": dur,
-                                "gapless": false,
-                            }),
-                        );
+                        self.emit_event(EngineEvent::TrackStarted {
+                            generation_id: gen,
+                            queue_id: pf.queue_id.clone(),
+                            duration_ms: dur,
+                            gapless: false,
+                        });
                         self.emit_state(None);
                         self.emit_output();
                         return;
@@ -2751,9 +3024,7 @@ impl Engine {
                             core.rebuilding || core.boundary_seq != seq
                         };
                         if transient && attempt < 2 {
-                            std::thread::sleep(
-                                std::time::Duration::from_millis(25),
-                            );
+                            std::thread::sleep(std::time::Duration::from_millis(25));
                             continue;
                         }
                         // A concurrent load may own the slot
@@ -2763,11 +3034,7 @@ impl Engine {
                             st.generation == gen && st.queue_id.is_none()
                         };
                         if ours {
-                            self.emit_error(
-                                Some(&pf.queue_id),
-                                &format!("{e:#}"),
-                                true,
-                            );
+                            self.emit_error(Some(&pf.queue_id), &format!("{e:#}"), true);
                         }
                         break;
                     }
@@ -2779,16 +3046,19 @@ impl Engine {
         // recorded mid-park must not be clobbered either.
         let stopped = {
             let mut st = self.state.lock().unwrap();
-            let ours = st.generation == gen
-                && st.queue_id.is_none()
-                && st.state != PlayState::Error;
+            let ours =
+                st.generation == gen && st.queue_id.is_none() && st.state != PlayState::Error;
             if ours {
                 st.state = PlayState::Stopped;
             }
             ours
         };
         if stopped {
-            self.emit("event.state", json!({ "generationId": gen, "state": "stopped" }));
+            self.emit_event(EngineEvent::State {
+                generation_id: gen,
+                state: "stopped",
+                detail: None,
+            });
             report_end(false);
         }
     }
@@ -2798,17 +3068,15 @@ impl Engine {
     fn monitor_loop(&self) {
         let (mut nch, mut rate) = {
             let c = self.core.lock().unwrap();
-            (
-                c.negotiated.channels.max(1) as usize,
-                c.negotiated.rate,
-            )
+            (c.negotiated.channels.max(1) as usize, c.negotiated.rate)
         };
         let mut fft = FftAnalyzer::new(rate);
         let mut last_fft_emit = std::time::Instant::now() - std::time::Duration::from_millis(100);
         let mut last_pos_emit = std::time::Instant::now();
         let mut mono_buf = Vec::with_capacity(8192);
         let mut tap_buf = vec![0f32; 8192];
-        let mut monitor_stalled = false;
+        let mut stalled_since: Option<std::time::Instant> = None;
+        let mut buffering = false;
         let mut deferred_device_error: Option<(String, u64)> = None;
         // The dead flag is sticky — latch it so a terminally dead sink
         // reports once per sink instance, not a probing/event storm
@@ -2830,13 +3098,61 @@ impl Engine {
             Option<(u64, u64, std::time::Instant)>,
             Option<(std::time::Instant, u64)>,
         )> = std::collections::VecDeque::new();
+        let mut idle_close_at: Option<std::time::Instant> = None;
+        const DEVICE_LOSS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+        // Commands counted as of the last housekeeping pass. Parking is only
+        // safe while none has arrived since that pass began.
+        let mut seen_epoch = 0;
 
         while !self.monitor_stop.load(Ordering::Relaxed) {
-            // Poll slowly while nothing is playing or parked; play/seek
-            // commands emit their own events, so this only delays the
-            // housekeeping below by at most one idle tick.
-            let idle = !last_playing && pending_ends.is_empty() && deferred_device_error.is_none();
-            std::thread::sleep(std::time::Duration::from_millis(if idle { 80 } else { 20 }));
+            // Park when there is no playback or other asynchronous work.
+            let (state_active, prefetch_waiting) = {
+                let st = self.state.lock().unwrap();
+                (
+                    matches!(st.state, PlayState::Loading | PlayState::Playing),
+                    st.prefetch.is_some() && !st.reported_prefetch_ready,
+                )
+            };
+            let active_work = last_playing
+                || state_active
+                || prefetch_waiting
+                || !pending_ends.is_empty()
+                || deferred_device_error.is_some();
+            if active_work {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            } else {
+                // A real device can vanish while nothing plays, and only
+                // this thread notices. The null device cannot.
+                let watch_device = !self.cfg.null_sink
+                    && self
+                        .sink
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|s| !s.is_placeholder());
+                let guard = self.monitor_wait.lock().unwrap();
+                if seen_epoch == self.monitor_epoch.load(Ordering::Acquire)
+                    && !self.monitor_stop.load(Ordering::Acquire)
+                {
+                    if let Some(deadline) = idle_close_at {
+                        let now = std::time::Instant::now();
+                        if deadline > now {
+                            let _ = self.monitor_cv.wait_timeout(guard, deadline - now).unwrap();
+                        }
+                    } else if watch_device {
+                        let _ = self
+                            .monitor_cv
+                            .wait_timeout(guard, DEVICE_LOSS_POLL)
+                            .unwrap();
+                    } else {
+                        drop(self.monitor_cv.wait(guard).unwrap());
+                    }
+                }
+                if self.monitor_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            seen_epoch = self.monitor_epoch.load(Ordering::Acquire);
 
             // negotiated format may change on device/fidelity rebuild
             {
@@ -2896,8 +3212,7 @@ impl Engine {
                             // ReplayGain become the CURRENT track's. A slot
                             // from another generation is dropped, not adopted.
                             if let Some(pf) = st.prefetch.take() {
-                                if pf.queue_id == started_queue_id
-                                    && pf.generation == st.generation
+                                if pf.queue_id == started_queue_id && pf.generation == st.generation
                                 {
                                     st.source = Some(pf.source);
                                     st.replay_gain_db = pf.replay_gain_db;
@@ -2906,24 +3221,18 @@ impl Engine {
                             st.reported_prefetch_ready = false;
                             st.generation
                         };
-                        self.emit(
-                            "event.trackEnded",
-                            json!({
-                                "generationId": gen,
-                                "queueId": ended_queue_id,
-                                "gapless": gapless,
-                                "continues": true,
-                            }),
-                        );
-                        self.emit(
-                            "event.trackStarted",
-                            json!({
-                                "generationId": gen,
-                                "queueId": started_queue_id,
-                                "durationMs": started_duration_ms,
-                                "gapless": gapless,
-                            }),
-                        );
+                        self.emit_event(EngineEvent::TrackEnded {
+                            generation_id: gen,
+                            queue_id: ended_queue_id.clone(),
+                            gapless,
+                            continues: true,
+                        });
+                        self.emit_event(EngineEvent::TrackStarted {
+                            generation_id: gen,
+                            queue_id: started_queue_id.clone(),
+                            duration_ms: started_duration_ms,
+                            gapless,
+                        });
                         // The promoted track's bypass flag may differ from
                         // the ended track's on the same stream — report it.
                         self.emit_output();
@@ -2943,29 +3252,15 @@ impl Engine {
                                 .lock()
                                 .unwrap()
                                 .as_ref()
-                                .map(|s| {
-                                    (
-                                        s.staged_frames(),
-                                        s.device_delay_frames(),
-                                    )
-                                })
+                                .map(|s| (s.staged_frames(), s.device_delay_frames()))
                                 .unwrap_or((0, 0));
-                            let rate = self
-                                .core
-                                .lock()
-                                .unwrap()
-                                .negotiated
-                                .rate
-                                .max(1) as u64;
+                            let rate = self.core.lock().unwrap().negotiated.rate.max(1) as u64;
                             (staged, rate, downstream)
                         };
                         // staged time + measured downstream delay +
                         // slack: a high-latency graph's tail isn't
                         // cut just because it exceeds 500ms.
-                        let deadline_ms = (staged + downstream)
-                            * 1000
-                            / rate
-                            + 500;
+                        let deadline_ms = (staged + downstream) * 1000 / rate + 500;
                         pending_ends.push_back((
                             end,
                             std::time::Instant::now(),
@@ -2984,17 +3279,14 @@ impl Engine {
             // quantum. Issue a drain and wait for the `drained` event
             // (mpv's pw_stream_flush model); the deadline bounds a
             // stalled graph.
-            while let Some((end, since, deadline_ms, issued, ring0)) =
-                pending_ends.pop_front()
-            {
+            while let Some((end, since, deadline_ms, issued, ring0)) = pending_ends.pop_front() {
                 let qid = &end.queue_id;
                 let inst = end.instance;
                 // Ownership first: a parked end superseded by a load
                 // must never flush the NEW track's stream.
                 let owned = {
                     let st = self.state.lock().unwrap();
-                    st.queue_id.as_deref() == Some(qid.as_str())
-                        && st.current_instance == inst
+                    st.queue_id.as_deref() == Some(qid.as_str()) && st.current_instance == inst
                 };
                 if !owned {
                     let Some((_base, gen, _)) = issued else {
@@ -3035,8 +3327,7 @@ impl Engine {
                 // can slip between observing ownership and flushing.
                 // A stale `drained` flag can't satisfy an end that
                 // never issued a flush (request_drain clears it).
-                let paused =
-                    self.state.lock().unwrap().state == PlayState::Paused;
+                let paused = self.state.lock().unwrap().state == PlayState::Paused;
                 let mut drain_base = issued;
                 let gate = {
                     let g = self.sink.lock().unwrap();
@@ -3053,16 +3344,14 @@ impl Engine {
                             // next tick).
                             let issued_b = {
                                 let st = self.state.lock().unwrap();
-                                let owned = st.queue_id.as_deref()
-                                    == Some(qid.as_str())
+                                let owned = st.queue_id.as_deref() == Some(qid.as_str())
                                     && st.current_instance == inst
                                     && st.state != PlayState::Paused;
                                 if owned {
                                     s.request_drain().map(|b| {
                                         (
                                             b,
-                                            self.sink_gen
-                                                .load(Ordering::Acquire),
+                                            self.sink_gen.load(Ordering::Acquire),
                                             std::time::Instant::now(),
                                         )
                                     })
@@ -3082,8 +3371,7 @@ impl Engine {
                                     let (owned2, paused2) = {
                                         let st = self.state.lock().unwrap();
                                         (
-                                            st.queue_id.as_deref()
-                                                == Some(qid.as_str())
+                                            st.queue_id.as_deref() == Some(qid.as_str())
                                                 && st.current_instance == inst,
                                             st.state == PlayState::Paused,
                                         )
@@ -3098,12 +3386,12 @@ impl Engine {
                                 }
                             }
                         }
-                        Some(s) if issued
-                            .map(|(b, g, _)| {
-                                g == self.sink_gen.load(Ordering::Acquire)
-                                    && s.drained_since(b)
-                            })
-                            .unwrap_or(false) =>
+                        Some(s)
+                            if issued
+                                .map(|(b, g, _)| {
+                                    g == self.sink_gen.load(Ordering::Acquire) && s.drained_since(b)
+                                })
+                                .unwrap_or(false) =>
                         {
                             Gate::Drained
                         }
@@ -3123,13 +3411,7 @@ impl Engine {
                         break;
                     }
                     Gate::DrainIssued => {
-                        pending_ends.push_front((
-                            end,
-                            since,
-                            deadline_ms,
-                            drain_base,
-                            ring0,
-                        ));
+                        pending_ends.push_front((end, since, deadline_ms, drain_base, ring0));
                         break;
                     }
                     Gate::DrainUnsupported => {
@@ -3160,12 +3442,9 @@ impl Engine {
                         // measurement mustn't shrink mid-wait (a
                         // falling backlog reading would let the wait
                         // finish while audio remains downstream).
-                        let (r0, wait0) = ring0.unwrap_or_else(|| {
-                            (std::time::Instant::now(), wait_ms)
-                        });
-                        if r0.elapsed()
-                            > std::time::Duration::from_millis(wait0)
-                        {
+                        let (r0, wait0) =
+                            ring0.unwrap_or_else(|| (std::time::Instant::now(), wait_ms));
+                        if r0.elapsed() > std::time::Duration::from_millis(wait0) {
                             self.handle_track_end(end);
                         } else {
                             pending_ends.push_front((
@@ -3188,9 +3467,7 @@ impl Engine {
                         self.handle_track_end(end);
                     }
                     Gate::Playing => {
-                        if since.elapsed()
-                            > std::time::Duration::from_millis(deadline_ms)
-                        {
+                        if since.elapsed() > std::time::Duration::from_millis(deadline_ms) {
                             // Issued-but-unfinished drain on a stalled
                             // graph: resume() cancels it (set_active
                             // clears draining+drained, un-latching the
@@ -3215,60 +3492,31 @@ impl Engine {
                             // retry; rate-limited to one per 100ms
                             // (each retry resets upstream drain state).
                             if let Some((b, gen, last_issue)) = issued {
-                                if last_issue.elapsed()
-                                    > std::time::Duration::from_millis(
-                                        100,
-                                    )
-                                {
+                                if last_issue.elapsed() > std::time::Duration::from_millis(100) {
                                     // The state guard is held THROUGH
                                     // the retry — same discipline as
                                     // the initial request: a load or
                                     // pause can't land between the
                                     // checks and the flush.
-                                    let g =
-                                        self.sink.lock().unwrap();
+                                    let g = self.sink.lock().unwrap();
                                     if let Some(s) = g.as_ref() {
                                         let ok = {
-                                            let st = self
-                                                .state
-                                                .lock()
-                                                .unwrap();
-                                            let own = st.queue_id
-                                                .as_deref()
-                                                == Some(qid.as_str())
-                                                && st.current_instance
-                                                    == inst
-                                                && st.state
-                                                    != PlayState::Paused;
+                                            let st = self.state.lock().unwrap();
+                                            let own = st.queue_id.as_deref() == Some(qid.as_str())
+                                                && st.current_instance == inst
+                                                && st.state != PlayState::Paused;
                                             let r = own
-                                                && self.sink_gen
-                                                    .load(
-                                                        Ordering::Acquire,
-                                                    )
-                                                    == gen
-                                                && s.drain_marker_ran(
-                                                    b,
-                                                );
+                                                && self.sink_gen.load(Ordering::Acquire) == gen
+                                                && s.drain_marker_ran(b);
                                             if r {
-                                                s.retry_drain(b).map(
-                                                    |b2| {
-                                                        (
-                                                            b2,
-                                                            gen,
-                                                            std::time::Instant::now(),
-                                                        )
-                                                    },
-                                                )
+                                                s.retry_drain(b)
+                                                    .map(|b2| (b2, gen, std::time::Instant::now()))
                                             } else {
                                                 None
                                             }
                                         };
                                         match ok {
-                                            Some((
-                                                u64::MAX,
-                                                _,
-                                                _,
-                                            )) => {
+                                            Some((u64::MAX, _, _)) => {
                                                 // retry_drain's
                                                 // recheck under tl
                                                 // found the original
@@ -3279,9 +3527,7 @@ impl Engine {
                                                 // (it can re-lock
                                                 // sink via
                                                 // rebuild_stream).
-                                                if let Some(s2) =
-                                                    g.as_ref()
-                                                {
+                                                if let Some(s2) = g.as_ref() {
                                                     s2.resume();
                                                 }
                                                 drop(g);
@@ -3289,54 +3535,45 @@ impl Engine {
                                                 continue;
                                             }
                                             Some(new_base) => {
-                                                drain_base =
-                                                    Some(new_base);
+                                                drain_base = Some(new_base);
                                             }
                                             None => {}
                                         }
                                     }
                                 }
                             }
-                            pending_ends.push_front((
-                                end,
-                                since,
-                                deadline_ms,
-                                drain_base,
-                                ring0,
-                            ));
+                            pending_ends.push_front((end, since, deadline_ms, drain_base, ring0));
                             break;
                         }
                     }
                 }
             }
-            // underrun -> buffering (once per stall), then a state=playing
-            // event when the stall clears so the UI never sticks on buffering.
+            // A stall -> buffering once it lasts, then state=playing when it ends, so the UI never
+            // sticks on buffering. The gap before a new track's first samples is not buffering.
             {
-                let (underrun, stall_cleared, qid, playing) = {
+                let (playing, qid, gen) = {
                     let core = self.core.lock().unwrap();
                     let st = self.state.lock().unwrap();
-                    let cleared = monitor_stalled && !core.stalled;
-                    monitor_stalled = core.stalled;
-                    (
-                        core.underrun,
-                        cleared,
-                        st.queue_id.clone(),
-                        st.state == PlayState::Playing,
-                    )
+                    let playing = st.state == PlayState::Playing;
+                    stalled_since = (core.stalled && playing)
+                        .then(|| stalled_since.unwrap_or_else(std::time::Instant::now));
+                    (playing, st.queue_id.clone(), st.generation)
                 };
-                if underrun {
-                    if let Some(q) = qid.clone() {
-                        let gen = self.state.lock().unwrap().generation;
-                        self.emit(
-                            "event.buffering",
-                            json!({ "generationId": gen, "queueId": q }),
-                        );
-                        self.core.lock().unwrap().underrun = false;
+                let lasts = stalled_since.is_some_and(|since| since.elapsed() >= BUFFERING_AFTER);
+                if lasts != buffering {
+                    buffering = lasts;
+                    if let (true, Some(queue_id)) = (lasts, qid) {
+                        self.emit_event(EngineEvent::Buffering {
+                            generation_id: gen,
+                            queue_id,
+                        });
+                    } else if !lasts && playing {
+                        self.emit_event(EngineEvent::State {
+                            generation_id: gen,
+                            state: "playing",
+                            detail: None,
+                        });
                     }
-                }
-                if stall_cleared && playing {
-                    let gen = self.state.lock().unwrap().generation;
-                    self.emit("event.state", json!({ "generationId": gen, "state": "playing" }));
                 }
             }
 
@@ -3352,10 +3589,10 @@ impl Engine {
                             let qid = pf.queue_id.clone();
                             st.reported_prefetch_ready = true;
                             drop(st);
-                            self.emit(
-                                "event.prefetchReady",
-                                json!({ "generationId": gen, "queueId": qid }),
-                            );
+                            self.emit_event(EngineEvent::PrefetchReady {
+                                generation_id: gen,
+                                queue_id: qid,
+                            });
                         }
                     }
                 }
@@ -3368,8 +3605,14 @@ impl Engine {
                 (st.state == PlayState::Playing, st.generation)
             };
             last_playing = playing;
+            if playing {
+                // Boundaries the pull side crosses by itself (gapless
+                // promotion) must still unpark the new track's producer.
+                self.core.lock().unwrap().wake_render();
+            }
+            let spectrum = self.spectrum_enabled.load(Ordering::Acquire);
             let n = self.fft_cons.read(&mut tap_buf);
-            if playing && n > 0 {
+            if playing && spectrum && n > 0 {
                 mono_buf.clear();
                 for f in 0..(n / nch) {
                     let mut acc = 0f32;
@@ -3379,18 +3622,31 @@ impl Engine {
                     mono_buf.push(acc / nch as f32);
                 }
                 fft.feed_latest(&mono_buf);
-                if last_fft_emit.elapsed() >= std::time::Duration::from_millis(45) {
-                    if let Some(frame) = fft.frame() {
+                let dense = self.spectrum_dense.load(Ordering::Acquire);
+                let gap = std::time::Duration::from_millis(if dense { 15 } else { 45 });
+                if last_fft_emit.elapsed() >= gap {
+                    if let Some(frame) = if dense { fft.peek() } else { fft.frame() } {
                         last_fft_emit = std::time::Instant::now();
-                        self.emit(
-                            "event.fft",
-                            json!({
-                                "generationId": gen,
-                                "bands": frame.bands.to_vec(),
-                                "peak": frame.peak,
-                                "atMs": now_ms(),
-                            }),
-                        );
+                        // FFT samples are tapped as audio enters the staging ring,
+                        // ahead of both staged frames and hardware output latency.
+                        // Stamp `at_ms` with the wall-clock time those samples will
+                        // actually reach the speakers so lyric visuals & vocal sync
+                        // align with audible sound even on high-latency Bluetooth.
+                        let rate = self.core.lock().unwrap().negotiated.rate.max(1) as u64;
+                        let (staged, delay) = self
+                            .sink
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|s| (s.staged_frames(), s.device_delay_frames()))
+                            .unwrap_or((0, 0));
+                        let lead_ms = ((staged + delay) * 1000 / rate).min(1500);
+                        self.emit_event(EngineEvent::Fft {
+                            generation_id: gen,
+                            bands: std::sync::Arc::from(frame.bands),
+                            peak: frame.peak,
+                            at_ms: now_ms().saturating_add(lead_ms),
+                        });
                     }
                 }
             }
@@ -3417,19 +3673,12 @@ impl Engine {
                     match g.as_ref() {
                         Some(s) => {
                             let key = self.sink_gen.load(Ordering::Relaxed) as usize;
-                            (
-                                s.is_dead() && !s.is_placeholder(),
-                                key,
-                            )
+                            (s.is_dead() && !s.is_placeholder(), key)
                         }
                         None => (false, 0),
                     }
                 };
-                let caps_err = self
-                    .caps
-                    .lock()
-                    .unwrap()
-                    .device_error();
+                let caps_err = self.caps.lock().unwrap().device_error();
                 let sink_dead = if sink_dead && sink_dead_reported != Some(sink_key) {
                     true
                 } else {
@@ -3440,8 +3689,7 @@ impl Engine {
                 // so the same failure isn't replayed next tick.
                 if caps_err.is_some() {
                     sink_dead_reported = Some(sink_key);
-                    caps_err
-                        .map(|msg| (msg, gen))
+                    caps_err.map(|msg| (msg, gen))
                 } else {
                     sink_dead.then(|| {
                         sink_dead_reported = Some(sink_key);
@@ -3477,7 +3725,9 @@ impl Engine {
                     // shouldn't end the session when speakers are available.
                     let was_default = {
                         let caps = self.caps.lock().unwrap();
-                        caps.list().iter().any(|d| d.is_default && d.name == caps.name())
+                        caps.list()
+                            .iter()
+                            .any(|d| d.is_default && d.name == caps.name())
                     };
                     if !self.cfg.null_sink && !was_default {
                         match self.set_device_inner(None, Some(err_gen)) {
@@ -3498,13 +3748,9 @@ impl Engine {
                                     let st = self.state.lock().unwrap();
                                     st.generation == err_gen
                                         && (core.ended_pending
-                                            || core
-                                                .active
-                                                .as_ref()
-                                                .is_some_and(|r| {
-                                                    Some(r.instance)
-                                                        != Some(st.current_instance)
-                                                }))
+                                            || core.active.as_ref().is_some_and(|r| {
+                                                Some(r.instance) != Some(st.current_instance)
+                                            }))
                                 };
                                 if pending {
                                     deferred_device_error = Some((msg, err_gen));
@@ -3529,9 +3775,7 @@ impl Engine {
                             || core
                                 .active
                                 .as_ref()
-                                .is_some_and(|r| {
-                                    Some(r.instance) != Some(st.current_instance)
-                                })
+                                .is_some_and(|r| Some(r.instance) != Some(st.current_instance))
                         {
                             deferred_device_error = Some((msg.clone(), err_gen));
                             false
@@ -3552,6 +3796,51 @@ impl Engine {
                 // verdict == 2: superseded — drop the error entirely
             }
 
+            // A stopped graph owns no staged audio, so closing the device
+            // is sample-safe. Paused graphs deliberately stay open: their
+            // feeder/staging ring holds pre-pause PCM that a close would
+            // destroy, and rebuilding it would not be bit-transparent.
+            let closeable = self.cfg.idle_close_after.is_some() && {
+                let core = self.core.lock().unwrap();
+                let st = self.state.lock().unwrap();
+                let has_sink = self.sink.lock().unwrap().is_some();
+                has_sink
+                    && matches!(st.state, PlayState::Stopped | PlayState::Idle)
+                    && core.active.is_none()
+                    && core.next.is_none()
+                    && st.prefetch.is_none()
+            };
+            if closeable {
+                let after = self.cfg.idle_close_after.unwrap_or_default();
+                let deadline =
+                    idle_close_at.get_or_insert_with(|| std::time::Instant::now() + after);
+                if std::time::Instant::now() >= *deadline {
+                    if let Ok(_serial) = self.stream_mu.try_lock() {
+                        let taken = {
+                            let core = self.core.lock().unwrap();
+                            let st = self.state.lock().unwrap();
+                            let still_closeable =
+                                matches!(st.state, PlayState::Stopped | PlayState::Idle)
+                                    && core.active.is_none()
+                                    && core.next.is_none()
+                                    && st.prefetch.is_none();
+                            if still_closeable {
+                                self.sink.lock().unwrap().take()
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(mut sink) = taken {
+                            self.sink_gen.fetch_add(1, Ordering::Relaxed);
+                            sink.stop();
+                        }
+                        idle_close_at = None;
+                    }
+                }
+            } else {
+                idle_close_at = None;
+            }
+
             // position ~10Hz while playing
             if playing && last_pos_emit.elapsed() >= std::time::Duration::from_millis(100) {
                 last_pos_emit = std::time::Instant::now();
@@ -3561,9 +3850,22 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
-        self.monitor_stop.store(true, Ordering::Release);
+        {
+            let _guard = self.monitor_wait.lock().unwrap_or_else(|p| p.into_inner());
+            self.monitor_stop.store(true, Ordering::Release);
+            self.monitor_cv.notify_one();
+        }
+        let monitor = self.monitor_handle.lock().unwrap().take();
+        if let Some(join) = monitor {
+            if join.thread().id() != std::thread::current().id() {
+                let _ = join.join();
+            }
+        }
         // Serialize with any in-flight rebuild so a new sink can't be
         // installed after this point.
+        for (_, feed) in self.state.lock().unwrap().feeds.drain() {
+            feed.close();
+        }
         let _serial = self.stream_mu.lock().unwrap();
         // Stop the sink first so no more samples land on the dump tap.
         // `take` under a temporary guard — holding `sink` through stop()
@@ -3659,11 +3961,14 @@ fn run_producer_f32(
                 pump!(&mut inbuf[..n]);
             }
         }
-        (SourceSpec::PcmStream {
-             bit_depth,
-             channels: src_ch,
-             ..
-         }, Some(feed)) => {
+        (
+            SourceSpec::PcmStream {
+                bit_depth,
+                channels: src_ch,
+                ..
+            },
+            Some(feed),
+        ) => {
             let mut raw = vec![0u8; 8192 * 4];
             let mut carry: Vec<u8> = Vec::new();
             loop {
@@ -3738,8 +4043,8 @@ fn run_producer_s32(
                 info,
             })?;
             // same reason as the f32 path — buffer sized to whole frames
-            let mut inbuf = vec![0i32; (8192 / neg.channels.max(1) as usize)
-                * neg.channels.max(1) as usize];
+            let mut inbuf =
+                vec![0i32; (8192 / neg.channels.max(1) as usize) * neg.channels.max(1) as usize];
             loop {
                 let n = stream.read_s32(&mut inbuf)?;
                 if n == 0 {
@@ -3749,11 +4054,14 @@ fn run_producer_s32(
                 emit!(&inbuf[..n]);
             }
         }
-        (SourceSpec::PcmStream {
-             bit_depth,
-             channels: src_ch,
-             ..
-         }, Some(feed)) => {
+        (
+            SourceSpec::PcmStream {
+                bit_depth,
+                channels: src_ch,
+                ..
+            },
+            Some(feed),
+        ) => {
             let mut raw = vec![0u8; 8192 * 4];
             let mut carry: Vec<u8> = Vec::new();
             loop {
@@ -3902,12 +4210,144 @@ fn pcm_bytes_len(n_samples: usize, depth: BitDepth) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode::FfmpegDecoder;
+
+    #[test]
+    fn only_a_lazy_output_closes_after_a_stop() {
+        for idle_close_after in [Some(std::time::Duration::from_millis(50)), None] {
+            let cfg = EngineConfig {
+                null_sink: true,
+                idle_close_after,
+                ..Default::default()
+            };
+            let caps = crate::sink::initial_caps(&cfg).unwrap();
+            let neg = Negotiated {
+                rate: 48_000,
+                channels: 2,
+                kind: PcmKind::F32,
+                device_name: "null-sink".into(),
+                positions: None,
+            };
+            let (core, _tap, fft) = Engine::make_core(neg, None);
+            let engine = Engine::new(
+                cfg,
+                Arc::new(|_| {}),
+                Box::new(crate::sink::DeadSink),
+                caps,
+                fft,
+                core,
+            );
+            engine.start_monitor();
+            engine
+                .load(LoadParams {
+                    queue_id: "q".into(),
+                    generation_id: 1,
+                    source: SourceSpec::PcmStream {
+                        sample_rate_hz: 48_000,
+                        channels: 2,
+                        bit_depth: BitDepth::Int(16),
+                    },
+                    start_paused: false,
+                    position_ms: 0,
+                    replay_gain_db: None,
+                })
+                .unwrap();
+            // Let the monitor reach its playing state, so the stop lands
+            // while it is between passes.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            engine.stop(1).unwrap();
+            // Long enough to prove a close, or that none is coming.
+            let patience = std::time::Duration::from_millis(if idle_close_after.is_some() {
+                5_000
+            } else {
+                500
+            });
+            let deadline = std::time::Instant::now() + patience;
+            while engine.sink.lock().unwrap().is_some() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let open = engine.sink.lock().unwrap().is_some();
+            assert_eq!(open, idle_close_after.is_none(), "{idle_close_after:?}");
+            engine.shutdown();
+        }
+    }
+
+    /// "buffering" is always followed by "playing", and a gap too short to notice is neither.
+    #[test]
+    fn only_a_lasting_stall_is_reported() {
+        struct ManualSink;
+        impl Sink for ManualSink {
+            fn stop(&mut self) {}
+        }
+        let caps = Arc::new(crate::sink::NullCaps {
+            rate: 48_000,
+            channels: 2,
+            fast: false,
+        });
+        let neg = Negotiated {
+            rate: 48_000,
+            channels: 2,
+            kind: PcmKind::F32,
+            device_name: caps.name(),
+            positions: crate::sink::resolve_positions(None, 2),
+        };
+        let (core, _tap, fft) = Engine::make_core(neg, None);
+        let engine = Engine::new(
+            EngineConfig::default(),
+            Arc::new(|_| {}),
+            Box::new(ManualSink),
+            caps,
+            fft,
+            Arc::clone(&core),
+        );
+        engine
+            .load(LoadParams {
+                queue_id: "q".into(),
+                generation_id: 1,
+                source: SourceSpec::PcmStream {
+                    sample_rate_hz: 48_000,
+                    channels: 2,
+                    bit_depth: BitDepth::Int(16),
+                },
+                start_paused: false,
+                position_ms: 0,
+                replay_gain_db: None,
+            })
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        engine.subscribe_typed({
+            let seen = Arc::clone(&seen);
+            Arc::new(move |event| match event {
+                EngineEvent::Buffering { .. } => seen.lock().unwrap().push("buffering"),
+                EngineEvent::State { state, .. } => seen.lock().unwrap().push(state),
+                _ => {}
+            })
+        });
+        let stall = |stalled| core.lock().unwrap().stalled = stalled;
+        let after_a_few_ticks = || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::mem::take(&mut *seen.lock().unwrap())
+        };
+        engine.start_monitor();
+        stall(true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        stall(false);
+        assert_eq!(after_a_few_ticks(), [] as [&str; 0]);
+        stall(true);
+        assert_eq!(after_a_few_ticks(), ["buffering"]);
+        stall(false);
+        assert_eq!(after_a_few_ticks(), ["playing"]);
+        engine.shutdown();
+    }
 
     #[test]
     fn empty_s32_producer_is_ready_only_after_clean_eof() {
         let neg = Negotiated {
-            rate: 44_100, channels: 2, kind: PcmKind::S32,
-            device_name: "test".into(), positions: None,
+            rate: 44_100,
+            channels: 2,
+            kind: PcmKind::S32,
+            device_name: "test".into(),
+            positions: None,
         };
         for valid in [true, false] {
             let (prod, cons) = ringbuf::channel::<i32>(64);
@@ -3917,9 +4357,16 @@ mod tests {
             let result = run_producer_s32(
                 &FfmpegDecoder,
                 SourceSpec::PcmStream {
-                    sample_rate_hz: 44_100, channels: 2, bit_depth: BitDepth::Int(32),
+                    sample_rate_hz: 44_100,
+                    channels: 2,
+                    bit_depth: BitDepth::Int(32),
                 },
-                0, &neg, valid.then_some(feed), prod, Arc::clone(&ready), None,
+                0,
+                &neg,
+                valid.then_some(feed),
+                prod,
+                Arc::clone(&ready),
+                None,
             );
             assert_eq!(result.is_ok(), valid);
             assert_eq!(ready.load(Ordering::Acquire), valid);
@@ -3931,15 +4378,25 @@ mod tests {
                 active_prod.write_all(&[123, -456]);
                 active_prod.finish();
                 c.active = Some(TrackReader {
-                    instance: 1, queue_id: "active".into(), duration_ms: 1,
-                    seek_offset_ms: 0, pipe: PipeReader::S32(active_cons),
-                    bypass: false, neg: neg.clone(), ready: Arc::new(AtomicBool::new(true)),
-                decode_error: Arc::new(OnceLock::new()),
+                    instance: 1,
+                    queue_id: "active".into(),
+                    duration_ms: 1,
+                    seek_offset_ms: 0,
+                    pipe: PipeReader::S32(active_cons),
+                    bypass: false,
+                    neg: neg.clone(),
+                    ready: Arc::new(AtomicBool::new(true)),
+                    decode_error: Arc::new(OnceLock::new()),
                 });
                 c.next = Some(TrackReader {
-                    instance: 2, queue_id: "empty".into(), duration_ms: 0,
-                    seek_offset_ms: 0, pipe: PipeReader::S32(cons),
-                    bypass: false, neg: neg.clone(), ready,
+                    instance: 2,
+                    queue_id: "empty".into(),
+                    duration_ms: 0,
+                    seek_offset_ms: 0,
+                    pipe: PipeReader::S32(cons),
+                    bypass: false,
+                    neg: neg.clone(),
+                    ready,
                     decode_error: Arc::new(OnceLock::new()),
                 });
                 c.paused = false;
@@ -3947,8 +4404,12 @@ mod tests {
                 c.pull_s32(&mut out);
                 assert_eq!(out, [123, -456, 0, 0, 0, 0, 0, 0]);
                 assert!(c.active.is_none());
-                assert!(matches!(c.events.front(), Some(CoreEvent::Boundary { started_queue_id, .. }) if started_queue_id == "empty"));
-                assert!(matches!(c.events.back(), Some(CoreEvent::Ended(TrackEnd { queue_id, .. })) if queue_id == "empty"));
+                assert!(
+                    matches!(c.events.front(), Some(CoreEvent::Boundary { started_queue_id, .. }) if started_queue_id == "empty")
+                );
+                assert!(
+                    matches!(c.events.back(), Some(CoreEvent::Ended(TrackEnd { queue_id, .. })) if queue_id == "empty")
+                );
             }
         }
     }
@@ -3974,26 +4435,52 @@ mod tests {
             };
             let (core, _tap, fft) = Engine::make_core(neg, None);
             let engine = Engine::new(
-                EngineConfig::default(), Arc::new(|_| {}), Box::new(ManualSink),
-                caps, fft, Arc::clone(&core),
+                EngineConfig::default(),
+                Arc::new(|_| {}),
+                Box::new(ManualSink),
+                caps,
+                fft,
+                Arc::clone(&core),
             );
             engine.set_replay_gain(replay_gain).unwrap();
-            engine.load(LoadParams {
-                queue_id: "integer-precision".into(),
-                generation_id: 1,
-                source: SourceSpec::PcmStream {
-                    sample_rate_hz: 44_100, channels: 2, bit_depth: BitDepth::Int(32),
-                },
-                start_paused: true,
-                position_ms: 0,
-                replay_gain_db: Some(20.0 * 0.5f64.log10()),
-            }).unwrap();
-            let values = [1_600_000_001i32, 1_600_000_003, -1_600_000_001, -1_600_000_003];
+            engine
+                .load(LoadParams {
+                    queue_id: "integer-precision".into(),
+                    generation_id: 1,
+                    source: SourceSpec::PcmStream {
+                        sample_rate_hz: 44_100,
+                        channels: 2,
+                        bit_depth: BitDepth::Int(32),
+                    },
+                    start_paused: true,
+                    position_ms: 0,
+                    replay_gain_db: Some(20.0 * 0.5f64.log10()),
+                })
+                .unwrap();
+            let values = [
+                1_600_000_001i32,
+                1_600_000_003,
+                -1_600_000_001,
+                -1_600_000_003,
+            ];
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-            engine.feed("integer-precision", &bytes, true, false).unwrap();
+            engine
+                .feed("integer-precision", &bytes, true, false)
+                .unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while !core.lock().unwrap().active.as_ref().unwrap().ready.load(Ordering::Acquire) {
-                assert!(std::time::Instant::now() < deadline, "producer did not become ready");
+            while !core
+                .lock()
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .ready
+                .load(Ordering::Acquire)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "producer did not become ready"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let mut out = [0i32; 4];
@@ -4015,29 +4502,53 @@ mod tests {
     #[test]
     fn integer_source_with_active_eq_still_processes_the_signal() {
         struct ManualSink;
-        impl Sink for ManualSink { fn stop(&mut self) {} }
-        let caps = Arc::new(crate::sink::NullCaps { rate: 44_100, channels: 2, fast: false });
+        impl Sink for ManualSink {
+            fn stop(&mut self) {}
+        }
+        let caps = Arc::new(crate::sink::NullCaps {
+            rate: 44_100,
+            channels: 2,
+            fast: false,
+        });
         let neg = Negotiated {
-            rate: 44_100, channels: 2, kind: PcmKind::S32,
-            device_name: caps.name(), positions: crate::sink::resolve_positions(None, 2),
+            rate: 44_100,
+            channels: 2,
+            kind: PcmKind::S32,
+            device_name: caps.name(),
+            positions: crate::sink::resolve_positions(None, 2),
         };
         let (core, _, fft) = Engine::make_core(neg, None);
         let engine = Engine::new(
-            EngineConfig::default(), Arc::new(|_| {}), Box::new(ManualSink),
-            caps, fft, Arc::clone(&core),
+            EngineConfig::default(),
+            Arc::new(|_| {}),
+            Box::new(ManualSink),
+            caps,
+            fft,
+            Arc::clone(&core),
         );
         engine.set_eq(&[(1_000.0, 12.0)]).unwrap();
-        engine.load(LoadParams {
-            queue_id: "eq".into(), generation_id: 1,
-            source: SourceSpec::PcmStream {
-                sample_rate_hz: 44_100, channels: 2, bit_depth: BitDepth::Int(32),
-            },
-            start_paused: true, position_ms: 0, replay_gain_db: None,
-        }).unwrap();
-        let values: Vec<i32> = (0..4_410).flat_map(|i| {
-            let sample = (214_748_364.0 * (2.0 * std::f64::consts::PI * 1_000.0 * i as f64 / 44_100.0).sin()).round() as i32;
-            [sample, 0]
-        }).collect();
+        engine
+            .load(LoadParams {
+                queue_id: "eq".into(),
+                generation_id: 1,
+                source: SourceSpec::PcmStream {
+                    sample_rate_hz: 44_100,
+                    channels: 2,
+                    bit_depth: BitDepth::Int(32),
+                },
+                start_paused: true,
+                position_ms: 0,
+                replay_gain_db: None,
+            })
+            .unwrap();
+        let values: Vec<i32> = (0..4_410)
+            .flat_map(|i| {
+                let sample = (214_748_364.0
+                    * (2.0 * std::f64::consts::PI * 1_000.0 * i as f64 / 44_100.0).sin())
+                .round() as i32;
+                [sample, 0]
+            })
+            .collect();
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         engine.feed("eq", &bytes, true, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -4048,9 +4559,14 @@ mod tests {
                 PipeReader::F32(c) => c.available(),
                 PipeReader::S32(c) => c.available(),
             };
-            if available >= values.len() { break; }
+            if available >= values.len() {
+                break;
+            }
             drop(c);
-            assert!(std::time::Instant::now() < deadline, "EQ producer did not finish");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "EQ producer did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let mut out = vec![0i32; values.len()];
@@ -4060,24 +4576,47 @@ mod tests {
             c.pull_s32(&mut out);
         }
         engine.shutdown();
-        let energy = |data: &[i32]| data[2_000..].iter().step_by(2).map(|&v| (v as f64).powi(2)).sum::<f64>();
+        let energy = |data: &[i32]| {
+            data[2_000..]
+                .iter()
+                .step_by(2)
+                .map(|&v| (v as f64).powi(2))
+                .sum::<f64>()
+        };
         let gain_db = 10.0 * (energy(&out) / energy(&values)).log10();
-        assert!((gain_db - 12.0).abs() < 0.05, "active EQ was bypassed or changed: {gain_db} dB");
+        assert!(
+            (gain_db - 12.0).abs() < 0.05,
+            "active EQ was bypassed or changed: {gain_db} dB"
+        );
         assert!(out.iter().skip(1).step_by(2).all(|&v| v == 0));
     }
 
     #[test]
     fn default_integer_file_decode_preserves_source_values() {
         struct ManualSink;
-        impl Sink for ManualSink { fn stop(&mut self) {} }
+        impl Sink for ManualSink {
+            fn stop(&mut self) {}
+        }
         for bits in [24u16, 32] {
             let values: Vec<i32> = if bits == 24 {
-                [1, -3, 8_388_607, -8_388_608, 7_654_321, -7_654_321].into_iter().map(|v| v << 8).collect()
-            } else { vec![1_600_000_001, -1_600_000_003, i32::MAX, i32::MIN, 37, -39] };
-            let payload: Vec<u8> = values.iter().flat_map(|v| {
-                let bytes = v.to_le_bytes();
-                if bits == 24 { bytes[1..].to_vec() } else { bytes.to_vec() }
-            }).collect();
+                [1, -3, 8_388_607, -8_388_608, 7_654_321, -7_654_321]
+                    .into_iter()
+                    .map(|v| v << 8)
+                    .collect()
+            } else {
+                vec![1_600_000_001, -1_600_000_003, i32::MAX, i32::MIN, 37, -39]
+            };
+            let payload: Vec<u8> = values
+                .iter()
+                .flat_map(|v| {
+                    let bytes = v.to_le_bytes();
+                    if bits == 24 {
+                        bytes[1..].to_vec()
+                    } else {
+                        bytes.to_vec()
+                    }
+                })
+                .collect();
             let align = 2 * (bits / 8);
             let mut wav = b"RIFF".to_vec();
             wav.extend_from_slice(&(36 + payload.len() as u32).to_le_bytes());
@@ -4092,26 +4631,56 @@ mod tests {
             wav.extend_from_slice(b"data");
             wav.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             wav.extend_from_slice(&payload);
-            let path = std::env::temp_dir().join(format!("cadence-integer-source-{}-{bits}.wav", std::process::id()));
+            let path = std::env::temp_dir().join(format!(
+                "cadence-integer-source-{}-{bits}.wav",
+                std::process::id()
+            ));
             std::fs::write(&path, wav).unwrap();
-            let caps = Arc::new(crate::sink::NullCaps { rate: 44_100, channels: 2, fast: false });
+            let caps = Arc::new(crate::sink::NullCaps {
+                rate: 44_100,
+                channels: 2,
+                fast: false,
+            });
             let neg = Negotiated {
-                rate: 44_100, channels: 2, kind: PcmKind::S32,
-                device_name: caps.name(), positions: crate::sink::resolve_positions(None, 2),
+                rate: 44_100,
+                channels: 2,
+                kind: PcmKind::S32,
+                device_name: caps.name(),
+                positions: crate::sink::resolve_positions(None, 2),
             };
             let (core, _, fft) = Engine::make_core(neg, None);
             let engine = Engine::new(
-                EngineConfig::default(), Arc::new(|_| {}), Box::new(ManualSink),
-                caps, fft, Arc::clone(&core),
+                EngineConfig::default(),
+                Arc::new(|_| {}),
+                Box::new(ManualSink),
+                caps,
+                fft,
+                Arc::clone(&core),
             );
-            engine.load(LoadParams {
-                queue_id: "integer-file".into(), generation_id: 1,
-                source: SourceSpec::File { path: path.clone() },
-                start_paused: true, position_ms: 0, replay_gain_db: None,
-            }).unwrap();
+            engine
+                .load(LoadParams {
+                    queue_id: "integer-file".into(),
+                    generation_id: 1,
+                    source: SourceSpec::File { path: path.clone() },
+                    start_paused: true,
+                    position_ms: 0,
+                    replay_gain_db: None,
+                })
+                .unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while !core.lock().unwrap().active.as_ref().unwrap().ready.load(Ordering::Acquire) {
-                assert!(std::time::Instant::now() < deadline, "file decoder did not become ready");
+            while !core
+                .lock()
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .ready
+                .load(Ordering::Acquire)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "file decoder did not become ready"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let mut out = vec![0i32; values.len()];
@@ -4130,12 +4699,22 @@ mod tests {
     fn s32_sink_crosses_integer_and_processed_boundaries_without_gaps() {
         for integer_first in [true, false] {
             let neg = Negotiated {
-                rate: 44_100, channels: 2, kind: PcmKind::S32,
-                device_name: "test".into(), positions: None,
+                rate: 44_100,
+                channels: 2,
+                kind: PcmKind::S32,
+                device_name: "test".into(),
+                positions: None,
             };
             let (core, _, fft) = Engine::make_core(neg.clone(), None);
             let (ip, ic) = ringbuf::channel::<i32>(64);
-            let integers = [1_600_000_001, -1_600_000_003, 37, -39, 800_000_001, -800_000_003];
+            let integers = [
+                1_600_000_001,
+                -1_600_000_003,
+                37,
+                -39,
+                800_000_001,
+                -800_000_003,
+            ];
             assert!(ip.write_all(&integers));
             ip.finish();
             let (fp, fc) = ringbuf::channel::<f32>(64);
@@ -4143,8 +4722,13 @@ mod tests {
             assert!(fp.write_all(&processed));
             fp.finish();
             let make_reader = |instance, pipe| TrackReader {
-                instance, queue_id: instance.to_string(), duration_ms: 1,
-                seek_offset_ms: 0, pipe, bypass: false, neg: neg.clone(),
+                instance,
+                queue_id: instance.to_string(),
+                duration_ms: 1,
+                seek_offset_ms: 0,
+                pipe,
+                bypass: false,
+                neg: neg.clone(),
                 ready: Arc::new(AtomicBool::new(true)),
                 decode_error: Arc::new(OnceLock::new()),
             };
@@ -4153,23 +4737,46 @@ mod tests {
             let mut c = core.lock().unwrap();
             (c.active, c.next) = if integer_first {
                 (Some(int_reader), Some(float_reader))
-            } else { (Some(float_reader), Some(int_reader)) };
+            } else {
+                (Some(float_reader), Some(int_reader))
+            };
             c.paused = false;
             c.volume = 0.5;
             let mut out = [0i32; 16];
             c.pull_s32(&mut out[..8]);
             c.pull_s32(&mut out[8..]);
-            let int_expected: Vec<i32> = integers.iter().map(|&v| (v as f64 * 0.5).round() as i32).collect();
-            let float_expected: Vec<i32> = processed.iter().map(|&v| (v as f64 * 1_073_741_824.0).round() as i32).collect();
+            let int_expected: Vec<i32> = integers
+                .iter()
+                .map(|&v| (v as f64 * 0.5).round() as i32)
+                .collect();
+            let float_expected: Vec<i32> = processed
+                .iter()
+                .map(|&v| (v as f64 * 1_073_741_824.0).round() as i32)
+                .collect();
             let expected: Vec<i32> = if integer_first {
-                int_expected.iter().chain(&float_expected).copied().collect()
-            } else { float_expected.iter().chain(&int_expected).copied().collect() };
+                int_expected
+                    .iter()
+                    .chain(&float_expected)
+                    .copied()
+                    .collect()
+            } else {
+                float_expected
+                    .iter()
+                    .chain(&int_expected)
+                    .copied()
+                    .collect()
+            };
             assert_eq!(&out[..12], expected);
             assert_eq!(&out[12..], &[0; 4]);
-            let int_tap: Vec<f32> = integers.iter().map(|&v| v as f32 / 2_147_483_648.0).collect();
+            let int_tap: Vec<f32> = integers
+                .iter()
+                .map(|&v| v as f32 / 2_147_483_648.0)
+                .collect();
             let expected_tap: Vec<f32> = if integer_first {
                 int_tap.iter().chain(&processed).copied().collect()
-            } else { processed.iter().chain(&int_tap).copied().collect() };
+            } else {
+                processed.iter().chain(&int_tap).copied().collect()
+            };
             let mut tap = [0f32; 16];
             assert_eq!(fft.read(&mut tap), tap.len());
             assert_eq!(&tap[..12], expected_tap);
@@ -4189,6 +4796,86 @@ mod tests {
 
     /// A push into a full feed must block (real backpressure) and then error
     /// after the deadline instead of growing memory without bound.
+    /// The device sinks' feeder, which the null sink never starts.
+    #[test]
+    fn the_device_feeder_parks_while_paused_and_wakes_to_render() {
+        let neg = Negotiated {
+            rate: 48_000,
+            channels: 2,
+            kind: PcmKind::F32,
+            device_name: "test".into(),
+            positions: None,
+        };
+        let (core, _tap, _fft) = Engine::make_core(neg, None);
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let (staged, mut feeder) =
+            crate::sink::spawn_feed(&core, OutputCore::pull_f32, 8192, 2).unwrap();
+        wait_until("never parked while paused", &|| {
+            !core.lock().unwrap().parked.is_empty()
+        });
+        assert_eq!(staged.available(), 0, "staged silence while paused");
+        // A rebuild must not let a paused feeder stage silence either.
+        {
+            let mut c = core.lock().unwrap();
+            c.rebuilding = true;
+            c.wake_render();
+        }
+        wait_until("never parked again during a rebuild", &|| {
+            !core.lock().unwrap().parked.is_empty()
+        });
+        assert_eq!(staged.available(), 0, "staged silence during a rebuild");
+
+        let (producer, consumer) = ringbuf::channel::<f32>(1024);
+        assert!(producer.write_all(&[0.5; 64]));
+        {
+            let mut c = core.lock().unwrap();
+            c.rebuilding = false;
+            c.paused = false;
+            let neg = c.negotiated.clone();
+            c.set_active(TrackReader {
+                instance: 1,
+                queue_id: "q".into(),
+                duration_ms: 1_000,
+                seek_offset_ms: 0,
+                pipe: PipeReader::F32(consumer),
+                bypass: false,
+                neg,
+                ready: Arc::new(AtomicBool::new(true)),
+                decode_error: Arc::new(std::sync::OnceLock::new()),
+            });
+            c.wake_render();
+        }
+        wait_until("never woke to render", &|| staged.available() > 0);
+        let mut first = [0f32; 64];
+        assert_eq!(staged.read(&mut first), 64);
+        assert_eq!(first, [0.5; 64]);
+        // Stopping must reach a parked feeder too.
+        core.lock().unwrap().paused = true;
+        wait_until("never parked after the second pause", &|| {
+            !core.lock().unwrap().parked.is_empty()
+        });
+        feeder.stop();
+    }
+
+    #[test]
+    fn a_patient_push_outlasts_the_timeout_and_ends_on_close() {
+        let feed = make_feed();
+        feed.push(&vec![0u8; Feed::CAP]).unwrap();
+        let waiting = Arc::clone(&feed);
+        let writer = std::thread::spawn(move || waiting.push_within(&[1u8; 16], true));
+        std::thread::sleep(Feed::PUSH_TIMEOUT * 2);
+        assert!(!writer.is_finished(), "gave up while the stream was full");
+        feed.close();
+        let error = writer.join().unwrap().unwrap_err();
+        assert!(format!("{error:#}").contains("closed"), "{error:#}");
+    }
+
     #[test]
     fn feed_push_blocks_then_errors_when_full() {
         let feed = make_feed();
@@ -4249,10 +4936,10 @@ mod tests {
                 channels: 2,
                 kind: PcmKind::F32,
                 device_name: "test".into(),
-            positions: None,
+                positions: None,
             },
             ready: Arc::new(AtomicBool::new(true)),
-                decode_error: Arc::new(OnceLock::new()),
+            decode_error: Arc::new(OnceLock::new()),
         });
         assert!(!c.advance_track()); // nothing behind it -> Ended
         assert_eq!(c.retired.len(), 1, "ended reader must be parked");
@@ -4305,7 +4992,7 @@ mod tests {
                     channels: 2,
                     kind: PcmKind::F32,
                     device_name: "test".into(),
-            positions: None,
+                    positions: None,
                 },
                 ready: Arc::new(AtomicBool::new(true)),
                 decode_error: Arc::new(OnceLock::new()),
@@ -4348,7 +5035,7 @@ mod tests {
                     channels: 2,
                     kind: PcmKind::S32,
                     device_name: "test".into(),
-            positions: None,
+                    positions: None,
                 },
                 ready: Arc::new(AtomicBool::new(true)),
                 decode_error: Arc::new(OnceLock::new()),
@@ -4377,7 +5064,7 @@ mod tests {
                     channels: 2,
                     kind: PcmKind::F32,
                     device_name: "test".into(),
-            positions: None,
+                    positions: None,
                 },
                 ready: Arc::new(AtomicBool::new(true)),
                 decode_error: Arc::new(OnceLock::new()),
@@ -4412,13 +5099,16 @@ mod tests {
             bypass: false,
             neg,
             ready: Arc::new(AtomicBool::new(true)),
-                decode_error: Arc::new(OnceLock::new()),
+            decode_error: Arc::new(OnceLock::new()),
         });
         c.paused = false;
         c.volume = 0.5;
         let mut out = [0i32; 4];
         c.pull_s32(&mut out);
-        assert_eq!(out, [1_342_177_280, -1_342_177_280, 268_435_456, -268_435_456]);
+        assert_eq!(
+            out,
+            [1_342_177_280, -1_342_177_280, 268_435_456, -268_435_456]
+        );
         let mut pre_volume = [0f32; 4];
         assert_eq!(fft.read(&mut pre_volume), values.len());
         assert_eq!(pre_volume, values);

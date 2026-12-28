@@ -15,6 +15,7 @@
  * adopts the already-playing track.
  */
 
+import { createHash } from "node:crypto";
 import type {
   CatalogPage,
   CatalogRequest,
@@ -26,6 +27,7 @@ import type {
 import { SEARCH_TOP_SECTION_ID } from "@cadence/protocol";
 import { ProviderViewAdapter } from "./provider-adapter-base.js";
 import { ProviderEvalTimeout, ProviderSession } from "./provider-session.js";
+import { pageSpectrum } from "./spectrum.js";
 import { musickitInjectScript } from "./inject/musickit-controller.js";
 import { AppleMusicCatalog } from "./apple-music-catalog.js";
 import { RouteError, signInRequired } from "../route-error.js";
@@ -57,6 +59,9 @@ const SIGN_IN_TO_PLAY = "Sign in to Apple Music to play full songs.";
  * start's own rejection rather than a generic timeout. */
 const START_EVAL_MS = 18_000;
 const RESUME_EVAL_MS = 9_000;
+/** The page gives up a seek after 7.5 s; this must come before the coordinator's 10 s. */
+const SEEK_EVAL_MS = 9_000;
+const SEEK_FAILED = "Couldn’t get to that part of the song.";
 /** Apple's license server refused this build's DRM (Widevine) — on macOS
  * and Windows that means Electron lacks a production VMP signature. */
 export const CANT_REACH_APPLE_MUSIC = "Can't reach Apple Music. Check your internet connection.";
@@ -112,6 +117,10 @@ export interface AppleMusicKitOptions {
   /** Web Audio context rate for the page's EQ graph; null = browser default. */
   readonly contextRate?: number | null;
   readonly lyricAudio?: boolean;
+  /** How far apart spectrum frames are, 50 if not given. The beat of a fast song needs them closer than lyrics do. */
+  readonly spectrumMs?: number;
+  /** How long the sound waits after it was analysed, so that frames arrive before their sound is heard. */
+  readonly aheadMs?: number;
 }
 
 type EqBand = { freqHz: number; gainDb: number };
@@ -155,19 +164,42 @@ interface MirroredSuccessor extends AppleQueueEntry {
   armed: boolean;
 }
 
+/** Non-reversible short fingerprint of an account token, for cache isolation. */
+function appleAccountId(token: string | null | undefined): string | undefined {
+  if (!token) return undefined;
+  return createHash("sha256").update(`cadence-account-v1:apple-musickit:${token}`).digest("hex").slice(0, 16);
+}
+
+interface DirectCreds {
+  developerToken: string | null;
+  userToken: string | null;
+  storefrontId: string | null;
+  isAuthorized: boolean;
+}
+
+const AMP_API_ORIGIN = "https://amp-api.music.apple.com";
+const AMP_TIMEOUT_MS = 14_000;
+
 export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapable {
   readonly route = "apple-musickit" as const;
   private readonly session: ProviderSession;
   private readonly contextRate: number | null;
   private readonly lyricAudio: boolean;
-  private lastSpectrumAt = 0;
+  private readonly spectrumMs: number | undefined;
+  private readonly aheadMs: number | undefined;
+  private lastSpectrum = { cameAt: 0, atMs: 0 };
   /** Last EQ sent; every (re)install carries it into the page. */
   private eqBands: EqBand[] = [];
   /** What the page last reported about its Web Audio graph. */
   private graph: { state: string; rateHz: number | null; error: string | null } | null = null;
+  private directCreds: DirectCreds | null = null;
+  private directCredsInFlight: Promise<DirectCreds | null> | null = null;
+  private cachedStorefront: { token: string | null; id: string } | null = null;
+  private storefrontInFlight: Promise<string> | null = null;
   private readonly catalogService = new AppleMusicCatalog({
     amp: (path, params, method) => this.amp(path, params, method),
-    storefront: async () => this.evalCtl<string>("storefront()"),
+    storefront: () => this.resolveStorefront(),
+    isAuthorized: () => this.authorized,
   });
   private generation = 0;
   /** Invalidates late play completions after a stop or account teardown. */
@@ -186,6 +218,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     super();
     this.contextRate = opts.contextRate ?? null;
     this.lyricAudio = opts.lyricAudio ?? true;
+    this.spectrumMs = opts.spectrumMs;
+    this.aheadMs = opts.aheadMs;
     this.session = new ProviderSession({
       partition: "persist:provider-apple",
       url: "https://music.apple.com/us/browse",
@@ -241,6 +275,11 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     if (signOutVersion !== this.signOutVersion) throw signInRequired(SIGNED_OUT);
     if (ok) {
       this.installed = true;
+      this.session.ensureOriginHeader?.("https://amp-api.music.apple.com/*", "https://music.apple.com");
+      if (this.authorized && typeof this.session.fetch === "function") {
+        // Warm storefront in parallel with Home so the first album/browse/search avoids a second round-trip.
+        void this.resolveStorefront().catch(() => {});
+      }
       // The controller posts authorization while its installation eval is
       // still pending. Publish again now that capabilities() can report it.
       this.emit({ kind: "capabilitiesChanged" });
@@ -250,7 +289,10 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
   }
 
   private injectScript(): string {
-    return musickitInjectScript({ contextRate: this.contextRate, eqBands: this.eqBands, lyricAudio: this.lyricAudio });
+    return musickitInjectScript({
+      contextRate: this.contextRate, eqBands: this.eqBands, lyricAudio: this.lyricAudio,
+      spectrumMs: this.spectrumMs, aheadMs: this.aheadMs,
+    });
   }
 
   /** Run a controller call inside the page. Navigations wipe injected state;
@@ -284,15 +326,120 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     }
   }
 
+  private async getDirectCreds(): Promise<DirectCreds | null> {
+    if (this.directCreds?.developerToken) return this.directCreds;
+    if (this.directCredsInFlight) return this.directCredsInFlight;
+    const run = this.evalCtl<DirectCreds>("authCredentials()")
+      .then((creds) => {
+        if (creds && typeof creds.developerToken === "string" && creds.developerToken) {
+          this.directCreds = creds;
+          return creds;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this.directCredsInFlight === run) this.directCredsInFlight = null;
+      });
+    this.directCredsInFlight = run;
+    return run;
+  }
+
+  private async resolveStorefront(): Promise<string> {
+    if (typeof this.session.fetch !== "function") {
+      return this.evalCtl<string>("storefront()");
+    }
+    await this.ensureSession();
+    const creds = await this.getDirectCreds();
+    const token = creds?.isAuthorized ? creds.userToken : null;
+    if (!token) return creds?.storefrontId || "us";
+    if (this.cachedStorefront && this.cachedStorefront.token === token) {
+      return this.cachedStorefront.id;
+    }
+    if (this.storefrontInFlight) return this.storefrontInFlight;
+    const run = (async () => {
+      const response = (await this.amp("/v1/me/storefront")) as { data?: { id?: unknown }[] };
+      const id = response?.data?.[0]?.id;
+      if (typeof id !== "string" || !/^[a-z]{2}$/.test(id)) {
+        return creds?.storefrontId || "us";
+      }
+      this.cachedStorefront = { token, id };
+      return id;
+    })().finally(() => {
+      if (this.storefrontInFlight === run) this.storefrontInFlight = null;
+    });
+    this.storefrontInFlight = run;
+    return run;
+  }
+
+  private async directAmp(
+    creds: DirectCreds,
+    path: string,
+    params?: Record<string, string | number>,
+    method: "get" | "post" | "delete" = "get",
+  ): Promise<{ ok: true; data: unknown } | { ok: false; status: number; message: string }> {
+    const url = new URL(path, AMP_API_ORIGIN);
+    for (const [key, value] of Object.entries(params ?? {})) {
+      url.searchParams.set(key, String(value));
+    }
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${creds.developerToken}`,
+    };
+    if (creds.userToken) headers["media-user-token"] = creds.userToken;
+    const res = await this.session.fetch(url.href, {
+      method: method.toUpperCase(),
+      headers,
+      signal: AbortSignal.timeout(AMP_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, message: `${res.status} ${res.statusText}` };
+    }
+    const text = await res.text();
+    if (!text) return { ok: true, data: {} };
+    try {
+      return { ok: true, data: JSON.parse(text) };
+    } catch {
+      return { ok: true, data: text };
+    }
+  }
+
   private async amp(
     path: string,
     params?: Record<string, string | number>,
     method?: "get" | "post" | "delete",
   ): Promise<unknown> {
+    const verb = method ?? "get";
+    // Direct partition fetch avoids browser CORS OPTIONS preflight (~250ms per call)
+    // and executeJavaScript serialization overhead.
+    if (typeof this.session.fetch === "function") {
+      await this.ensureSession();
+      const creds = await this.getDirectCreds();
+      if (creds?.developerToken) {
+        try {
+          const res = await this.directAmp(creds, path, params, verb);
+          if (res.ok) return res.data;
+          // Signed-out /v1/me/* calls legitimately 403; don't retry them via the page.
+          if ((res.status === 401 || res.status === 403) && !creds.userToken && path.startsWith("/v1/me/")) {
+            throw new Error(res.message);
+          }
+          // On unexpected 401/403 with a token, invalidate cached credentials and retry once through the page.
+          if ((res.status === 401 || res.status === 403) && verb === "get") {
+            this.directCreds = null;
+          } else {
+            throw new Error(res.message);
+          }
+        } catch (e) {
+          // Propagate explicit HTTP errors (404, 403, 503, etc.) directly.
+          if (e instanceof Error && /^\d{3}\b/.test(e.message)) throw e;
+          // Non-idempotent mutations must never be retried after a transport error.
+          if (verb !== "get") throw e;
+        }
+      }
+    }
     return this.evalCtl(
-      `amp(${JSON.stringify(path)}, ${JSON.stringify(params ?? {})}, ${JSON.stringify(method ?? "get")})`,
+      `amp(${JSON.stringify(path)}, ${JSON.stringify(params ?? {})}, ${JSON.stringify(verb)})`,
       // Mutations are not idempotent — a timed-out POST may still land.
-      { retry: method === undefined || method === "get" },
+      { retry: verb === "get" },
     );
   }
 
@@ -342,18 +489,38 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     // the reported state; the view starts on first use, and its real auth
     // state then arrives via capabilitiesChanged.
     if (!this.installed && !this.skipLoginRestore) await this.restoreLogin();
-    const savedSession =
-      !this.installed && !this.skipLoginRestore && (await this.session.hasSessionCookies().catch(() => false));
+    let cookieToken: string | undefined;
+    let savedSession = false;
+    if (!this.installed && !this.skipLoginRestore) {
+      const cookies =
+        typeof this.session.cookies === "function"
+          ? await this.session.cookies().catch(() => new Map<string, string>())
+          : new Map<string, string>();
+      cookieToken = cookies.get("media-user-token") ?? cookies.get("media_user_token");
+      savedSession = Boolean(cookieToken) || (await this.session.hasSessionCookies().catch(() => false));
+    }
     // The view can install or sign out while the cookie read is pending.
     if (!this.installed) {
       const hasSession = savedSession && !this.skipLoginRestore;
+      const accountId = hasSession ? appleAccountId(cookieToken) : undefined;
       return this.baseCapabilities({
         route: this.route,
         state: hasSession ? "ready" : "unauthenticated",
         stateDetail: "Session not loaded yet — it activates on first use.",
         canSignOut: hasSession,
+        ...(accountId ? { accountId } : {}),
+        ...(this.signInPending ? { signingIn: true } : {}),
         playback: APPLE_PLAYBACK,
       });
+    }
+    let liveAccountId: string | undefined;
+    if (this.authorized) {
+      const cookies =
+        this.directCreds?.userToken || typeof this.session.cookies !== "function"
+          ? undefined
+          : await this.session.cookies().catch(() => new Map<string, string>());
+      const token = this.directCreds?.userToken ?? cookies?.get("media-user-token");
+      liveAccountId = appleAccountId(token);
     }
     return this.baseCapabilities({
       route: this.route,
@@ -375,6 +542,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
       },
       visuals: { kind: "ambient" },
       canSignOut: this.authorized,
+      ...(liveAccountId ? { accountId: liveAccountId } : {}),
+      ...(this.signInPending ? { signingIn: true } : {}),
       notes: [
         "MusicKit JS in a music.apple.com ECS view (Sidra-style).",
         "Uses the site's own developer token — no paid Apple key.",
@@ -436,6 +605,8 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
           durationMs: state?.durationMs || item.track.durationMs,
         });
       } catch (e) {
+        // Stopped while it loaded: the page gave up on purpose, and the next start is waiting.
+        if (attempt !== this.playAttempt) return;
         // Reject only — the coordinator reports the failure (once).
         throw await this.playbackFailure(e);
       }
@@ -554,13 +725,17 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     this.session.setAudioMuted(true);
     // The coordinator's handoff counts on confirmed silence — propagate
     // failures instead of leaving a second source audible.
-    await this.session.eval(`window.__cadenceCtl.pause()`);
+    await this.session.eval(`window.__cadenceCtl.stop()`);
   }
 
   async seek(lease: PlaybackLease, positionMs: number): Promise<void> {
     if (lease.generationId !== this.generation) return;
     if (this.current?.station) return; // stations stream — nothing to seek
-    await this.session.eval(`window.__cadenceCtl.seek(${Math.round(positionMs)})`).catch(() => {});
+    try {
+      await this.session.eval(`window.__cadenceCtl.seek(${Math.round(positionMs)})`, SEEK_EVAL_MS);
+    } catch {
+      throw new RouteError(SEEK_FAILED, { retriable: true });
+    }
   }
 
   async setEq(bands: readonly EqBand[]): Promise<void> {
@@ -611,6 +786,7 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     // atomic with checking teardown. A sign-out starting in any gap can
     // only invalidate an attempt it can see.
     this.signInPending = true;
+    this.emit({ kind: "capabilitiesChanged" });
     const attempt = ++this.signInAttempt;
     // Ownership ends on observable events — auth completes, every popup
     // window closes, the user signs out, or a deadline confirms no popup
@@ -781,7 +957,10 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
         // Owned while a popup is actually open — its 'closed' event ends
         // the attempt. With no popup the flow is dead; release now or the
         // Sign-in button stays locked forever.
-        if (!this.session.hasOpenPopups) endAttempt();
+        if (!this.session.hasOpenPopups) {
+          endAttempt();
+          this.emit({ kind: "capabilitiesChanged" });
+        }
         return;
       }
       // ok === false: rejected. A still-open popup means the real flow is
@@ -837,6 +1016,10 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
       }
     }
     this.authorized = false;
+    this.directCreds = null;
+    this.directCredsInFlight = null;
+    this.cachedStorefront = null;
+    this.storefrontInFlight = null;
     // Kill the live view so the in-memory MusicKit instance can't keep an
     // authorized session alive; then clear the partition's stored data. A
     // live item can't outlive the session it plays from — end it so the
@@ -892,17 +1075,20 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
       return this.error(msg, true);
     }
     if (name === "spectrum") {
-      const atMs = Date.now();
+      const now = Date.now();
       if (!this.lyricAudio || !this.current || this.activePlaybackAttempt === null || this.signOutInFlight ||
-          atMs - this.lastSpectrumAt < 30 || !data || typeof data !== "object") return;
-      const { playbackAttempt, nowPlayingId, bands, peak } = data as Record<string, unknown>;
+          !data || typeof data !== "object") return;
+      const { playbackAttempt, nowPlayingId } = data as Record<string, unknown>;
       if (playbackAttempt !== this.activePlaybackAttempt || typeof nowPlayingId !== "string" ||
-          (!this.current.station && nowPlayingId !== this.current.providerId) ||
-          typeof peak !== "number" || !Number.isFinite(peak) || peak < 0 ||
-          !Array.isArray(bands) || bands.length !== 48) return;
-      for (const db of bands) if (!Number.isFinite(db) || db < -100 || db > 0) return;
-      this.lastSpectrumAt = atMs;
-      this.emit({ kind: "fft", generationId, atMs, bands, peak });
+          (!this.current.station && nowPlayingId !== this.current.providerId)) return;
+      const frame = pageSpectrum(data, now);
+      if (!frame) return;
+      // The page can post without end. Frames that were held up arrive together, though, so what
+      // counts is how far apart they are heard.
+      const spacing = (this.spectrumMs ?? 50) * 0.6;
+      if (now - this.lastSpectrum.cameAt < spacing && Math.abs(frame.atMs - this.lastSpectrum.atMs) < spacing) return;
+      this.lastSpectrum = { cameAt: now, atMs: frame.atMs };
+      this.emit({ kind: "fft", generationId, ...frame });
       return;
     }
     if (name !== "playerState") return;
@@ -912,10 +1098,15 @@ export class AppleMusicKitAdapter extends ProviderViewAdapter implements EqCapab
     this.noteGraph(s);
     if (s.isAuthorized !== this.authorized) {
       this.authorized = s.isAuthorized;
+      this.directCreds = null;
+      this.cachedStorefront = null;
       if (this.authorized) {
         this.signInCleanup?.(); // a live sign-in attempt just completed
         this.session.hide(); // sign-in complete — tuck it away
         void this.restoreLogin(); // persist it for the next page load
+        if (this.installed && typeof this.session.fetch === "function") {
+          void this.resolveStorefront().catch(() => {});
+        }
       }
       this.emit({ kind: "capabilitiesChanged" });
     }

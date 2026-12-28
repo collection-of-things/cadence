@@ -1,0 +1,15 @@
+[package]
+name = "cadence-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+async-trait.workspace = true
+cadence-protocol.workspace = true
+tokio.workspace = true
+cadence-audio = { path = "../../../services/audio", default-features = false, features = ["symphonia-decoder"] }
+
+[dev-dependencies]
+tempfile.workspace = true

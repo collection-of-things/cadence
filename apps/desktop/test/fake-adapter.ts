@@ -85,7 +85,7 @@ export class FakeAdapter implements RouteAdapter {
     return Promise.resolve();
   }
 
-  prefetch(item: QueueItem): Promise<void> {
+  prefetch(item: QueueItem): Promise<void | boolean> {
     this.calls.push(`prefetch:${item.queueId}`);
     return Promise.resolve();
   }

@@ -529,7 +529,13 @@ describe("Apple Music Web Audio graph", () => {
     expect(frames).toHaveLength(1);
     const bands = Array(48).fill(-100);
     bands[27] = -23; // 43 * 48 kHz / 2048 ≈ 1 kHz
-    expect(frames[0]?.data).toEqual({ nowPlayingId: "s1", playbackAttempt: 17, peak: 0.125, bands });
+    expect(frames[0]?.data).toEqual({
+      nowPlayingId: "s1",
+      playbackAttempt: 17,
+      peak: 0.125,
+      bands,
+      atMs: expect.any(Number),
+    });
     const ctx = webAudio.contexts[0]!;
     expect(audibleRoutes(ctx.sources[0]!.node, ctx.destination)).toHaveLength(1);
   });
