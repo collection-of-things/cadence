@@ -118,6 +118,7 @@ export function Ambient() {
     let gain = 0;
     let move = 0.85;
     let raf = 0;
+    let timer = 0;
     let lastFrame = 0;
     let lastDraw = 0;
     let lastInput = performance.now();
@@ -152,7 +153,7 @@ export function Ambient() {
     };
     const tick = (ts: number) => {
       raf = 0;
-      const dt = Math.min(0.1, (ts - (lastFrame || ts)) / 1000);
+      const dt = Math.min(0.2, (ts - (lastFrame || ts)) / 1000);
       lastFrame = ts;
       const t = targets(session.store.getState(), performance.now() - lastInput > 40_000, focused);
       speed += (t.speed - speed) * Math.min(1, dt * 1.4);
@@ -162,11 +163,17 @@ export function Ambient() {
       time += dt * speed * 1.15;
       // ~30fps is plenty for a field this soft; blurred or idle it drops to ~10.
       const lively = focused && performance.now() - lastInput <= 40_000 && session.store.getState().snapshot.status === 'playing';
-      if (ts - lastDraw >= (lively ? 33 : 100)) {
+      const interval = lively ? 33 : 100;
+      if (ts - lastDraw >= interval - 1) {
         draw();
         lastDraw = ts;
       }
-      if (!document.hidden) raf = requestAnimationFrame(tick);
+      if (document.hidden) return;
+      // Sleep through the frames that would not draw; wake a little early and let rAF line up with the display.
+      timer = window.setTimeout(() => {
+        timer = 0;
+        raf = requestAnimationFrame(tick);
+      }, Math.max(0, interval - (ts - lastDraw) - 12));
     };
     // Reduced motion and the Moving background setting both hold one frame.
     const still = () => reduced.matches || !prefs.getState().movingBackground;
@@ -175,14 +182,15 @@ export function Ambient() {
         settle();
         return;
       }
-      if (!raf && !document.hidden) {
+      if (!raf && !timer && !document.hidden) {
         lastFrame = 0;
         raf = requestAnimationFrame(tick);
       }
     };
     const stop = () => {
       if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      window.clearTimeout(timer);
+      raf = timer = 0;
     };
 
     const unsubscribe = session.store.subscribe((s, prev) => {
