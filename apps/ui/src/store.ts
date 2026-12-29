@@ -111,6 +111,8 @@ export interface UiState {
  */
 export interface UiRuntime {
   clock: { positionMs: number; atMs: number; playing: boolean; durationMs: number; seekRevision: number };
+  /** Called after every clock change, so a loop can sleep while nothing moves. Returns the unsubscribe. */
+  onClock(listener: () => void): () => void;
 }
 
 /** How long a route notice stays up before the store drops it. */
@@ -248,8 +250,14 @@ export interface UiSession {
 }
 
 export function createUiStore(api: StoreApiSurface): UiSession {
+  const clockListeners = new Set<() => void>();
+  const clockChanged = () => clockListeners.forEach((listener) => listener());
   const runtime: UiRuntime = {
     clock: { positionMs: 0, atMs: Date.now(), playing: false, durationMs: 0, seekRevision: 0 },
+    onClock(listener) {
+      clockListeners.add(listener);
+      return () => clockListeners.delete(listener);
+    },
   };
 
   const store = createStore<UiState>()(() => ({
@@ -303,6 +311,7 @@ export function createUiStore(api: StoreApiSurface): UiSession {
     runtime.clock.atMs = snap.positionAtMs || Date.now();
     runtime.clock.playing = snap.status === 'playing';
     runtime.clock.durationMs = snap.durationMs;
+    clockChanged();
   }
 
   /** Store the computer's snapshot and show it, or the phone's, whichever owns playback. */
@@ -375,6 +384,7 @@ export function createUiStore(api: StoreApiSurface): UiSession {
         if (phoneOwnsPlayback() || pendingSeek) break;
         runtime.clock.positionMs = e.positionMs;
         runtime.clock.atMs = e.atMs;
+        clockChanged();
         break;
       }
       case 'fft':
@@ -478,6 +488,7 @@ export function createUiStore(api: StoreApiSurface): UiSession {
       runtime.clock.positionMs = clamped;
       runtime.clock.seekRevision++;
       runtime.clock.atMs = Date.now();
+      clockChanged();
       const at = runtime.clock.atMs;
       if (!phoneOwnsPlayback()) tick = null;
       pendingSeek = { positionMs: clamped, atMs: at, queueId: get().snapshot.current?.queueId, generationId: get().generationId };
