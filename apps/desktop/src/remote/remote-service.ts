@@ -223,6 +223,11 @@ function bearer(req: IncomingMessage, url: URL): string {
   return url.searchParams.get("t") ?? "";
 }
 
+/** The request's address, or null when it is malformed. */
+function requestUrl(req: IncomingMessage): URL | null {
+  return URL.parse(req.url ?? "/", "http://cadence.local");
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
@@ -522,7 +527,11 @@ export class RemoteService {
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      const url = new URL(req.url ?? "/", "http://cadence.local");
+      const url = requestUrl(req);
+      if (url === null) {
+        sendJson(res, 400, { error: "malformed address" });
+        return;
+      }
       const path = url.pathname;
       if (req.method === "GET" && path === "/v1/info") {
         sendJson(res, 200, this.hostInfo());
@@ -658,7 +667,14 @@ export class RemoteService {
   // --- WebSocket -----------------------------------------------------------------------
 
   private handleUpgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const url = new URL(req.url ?? "/", "http://cadence.local");
+    // Node hands the socket over with no error listener, so a client that drops
+    // while it is being refused would otherwise raise an uncaught exception.
+    socket.on("error", () => socket.destroy());
+    const url = requestUrl(req);
+    if (url === null) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
     if (url.pathname !== "/v1/live") {
       socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       return;

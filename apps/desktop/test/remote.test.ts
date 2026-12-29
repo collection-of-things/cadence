@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -102,6 +103,34 @@ function openSocket(token: string): Promise<{ ws: WebSocket; messages: RemoteSer
   });
 }
 
+const UPGRADE_HEADERS =
+  "Host: cadence.local\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
+
+/** Send a raw request, which fetch and ws would normalize, and return the reply's status line. */
+function rawRequest(target: string, headers: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let reply = "";
+    const socket = connect(Number(new URL(base).port), "127.0.0.1", () => {
+      socket.write(`GET ${target} HTTP/1.1\r\n${headers}\r\n`);
+    });
+    socket.on("data", (d) => (reply += String(d)));
+    socket.on("error", reject);
+    socket.on("close", () => resolve(reply.split("\r\n")[0] ?? ""));
+  });
+}
+
+/** Send a live-connection request, then reset the connection without reading the reply. */
+function resetDuringUpgrade(target: string): Promise<void> {
+  return new Promise((resolve) => {
+    const socket = connect(Number(new URL(base).port), "127.0.0.1", () => {
+      socket.write(`GET ${target} HTTP/1.1\r\n${UPGRADE_HEADERS}\r\n`, () => socket.resetAndDestroy());
+    });
+    socket.on("error", () => undefined);
+    socket.on("close", () => resolve());
+  });
+}
+
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
   expect(check()).toBe(true);
@@ -199,6 +228,28 @@ describe("RemoteService", () => {
     expect(missing.status).toBe(404);
     const art = await fetch(`${base}/v1/artwork/${encodeURIComponent(track.id)}?t=${token}`);
     expect(await art.text()).toBe("png");
+  });
+
+  it("answers a malformed address with 400", async () => {
+    await startService();
+    expect(await rawRequest("//", "Host: cadence.local\r\nConnection: close\r\n")).toBe("HTTP/1.1 400 Bad Request");
+    expect(await rawRequest("//", UPGRADE_HEADERS)).toBe("HTTP/1.1 400 Bad Request");
+    expect((await fetch(`${base}/v1/info`)).status).toBe(200);
+  });
+
+  it("survives clients that drop while being refused a live connection", async () => {
+    await startService();
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown): void => void uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    try {
+      // The reset races the refusal, so try it enough times to land in between.
+      for (let i = 0; i < 40; i++) await resetDuringUpgrade(i % 2 === 0 ? "/nope" : "/v1/live");
+      expect((await fetch(`${base}/v1/info`)).status).toBe(200);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+    expect(uncaught).toEqual([]);
   });
 
   it("sends hello with LAN artwork, forwards events but not FFT, and filters commands", async () => {
